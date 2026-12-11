@@ -389,6 +389,19 @@ elseif(ANDROID)
     endif()
     # -O3 for the recompiled game (nfsmw-android builds its game code so).
     target_compile_options(LibertyRecomp PRIVATE $<$<CONFIG:RELWITHDEBINFO>:-O3>)
+    # The recompiled code switches flush-to-zero around every run of VMX
+    # instructions (ctx.fpscr.enable/disableFlushMode, an `msr fpcr`), since
+    # the console flushes denormals in VMX but not in the scalar FPU. Without
+    # a strict FP model the compiler treats float math as independent of FPCR
+    # and may move it across those switches, so some of it runs in the wrong
+    # mode: a denormal survives where the console reads zero (or the other
+    # way round) and a later division yields Inf/NaN. The desktop builds
+    # compile all of this code with -ffp-model=strict (LibertyRecomp,
+    # LibertyRecompLib and the SDK's own CMakeLists); Android had dropped it.
+    option(LIBERTY_ANDROID_STRICT_FP "Strict FP model (FPCR-aware) for the recompiled game code" ON)
+    if(LIBERTY_ANDROID_STRICT_FP)
+        target_compile_options(LibertyRecomp PRIVATE -ffp-model=strict)
+    endif()
     option(LIBERTY_ANDROID_THINLTO "ThinLTO for libmain on Android" ON)
     if(LIBERTY_ANDROID_THINLTO)
         target_compile_options(LibertyRecomp PRIVATE -flto=thin)
