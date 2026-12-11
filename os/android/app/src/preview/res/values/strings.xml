@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Preview (test) builds install next to the regular app under this name. -->
+<resources>
+    <string name="app_name">Liberty Preview</string>
+</resources>

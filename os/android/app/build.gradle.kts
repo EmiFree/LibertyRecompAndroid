@@ -26,7 +26,9 @@ android {
         // 28: ASharedMemory (26) for guest memory and AAudio (27) for audio.
         minSdk        = 29
         targetSdk     = 35
-        versionCode   = 18
+        // CI preview builds pass a growing -PlibertyVersionCode so each one
+        // installs as an update of the previous one.
+        versionCode   = (project.findProperty("libertyVersionCode") as String?)?.toInt() ?: 18
         versionName   = "0.5.9.3"
 
         ndk {
@@ -35,6 +37,19 @@ android {
     }
 
     sourceSets["main"].java.srcDirs("src/main/java", sdlJavaDir)
+
+    signingConfigs {
+        // Preview (test) builds only. This key is in the repository on
+        // purpose: every preview APK, whoever builds it, must install over
+        // the previous one without uninstalling (which would delete the
+        // installed game). It signs nothing but com.libertyrecomp.preview.
+        create("preview") {
+            storeFile     = rootProject.file("signing/preview.keystore")
+            storePassword = "libertypreview"
+            keyAlias      = "preview"
+            keyPassword   = "libertypreview"
+        }
+    }
 
     buildTypes {
         debug {
@@ -45,6 +60,17 @@ android {
         release {
             isMinifyEnabled = false
             signingConfig   = signingConfigs.getByName("debug")
+        }
+        // Test builds (assemblePreview): the release build as a separate app,
+        // "Liberty Preview" (com.libertyrecomp.preview), installed next to
+        // the regular one with its own data folder.
+        create("preview") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".preview"
+            versionNameSuffix   = "-preview" +
+                ((project.findProperty("libertyBuildLabel") as String?)?.let { "+$it" } ?: "")
+            signingConfig       = signingConfigs.getByName("preview")
+            matchingFallbacks  += listOf("release")
         }
     }
 

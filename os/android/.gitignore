@@ -14,6 +14,8 @@ captures/
 # Signing
 *.jks
 *.keystore
+# The preview (test) build key is public on purpose (app/build.gradle.kts).
+!signing/preview.keystore
 
 # Staged by scripts/build_native.sh and scripts/build_driver_proxy.sh
 app/src/main/jniLibs/

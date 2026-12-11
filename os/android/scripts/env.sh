@@ -18,13 +18,30 @@ export ANDROID_HOME
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 export NDK_VER="${NDK_VER:-29.0.14206865}"
 export ANDROID_NDK="${ANDROID_NDK:-$ANDROID_HOME/ndk/$NDK_VER}"
-export JAVA_HOME="${JAVA_HOME:-/c/Program Files/Android/Android Studio/jbr}"
 
 case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*) _host=windows-x86_64 ;;
-  Darwin)               _host=darwin-x86_64 ;;
-  *)                    _host=linux-x86_64 ;;
+  MINGW*|MSYS*|CYGWIN*) _host=windows-x86_64; export HOST_EXE=.exe ;;
+  Darwin)               _host=darwin-x86_64; export HOST_EXE= ;;
+  *)                    _host=linux-x86_64; export HOST_EXE= ;;
 esac
+export NDK_HOST="$_host"
+if [ "$_host" = windows-x86_64 ]; then
+  export JAVA_HOME="${JAVA_HOME:-/c/Program Files/Android/Android Studio/jbr}"
+elif [ -z "${JAVA_HOME:-}" ] && command -v java >/dev/null 2>&1; then
+  # Linux and macOS: the JDK that provides `java` on PATH.
+  export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
+fi
+# Linux and macOS (CI): Git Bash's cygpath only converts paths, so pass them
+# through unchanged; and `python` may only exist as python3.
+if ! command -v cygpath >/dev/null 2>&1; then
+  cygpath() {
+    while [ $# -gt 1 ]; do shift; done
+    printf '%s\n' "$1"
+  }
+fi
+if ! command -v python >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  python() { python3 "$@"; }
+fi
 export NDK_BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/$_host/bin"
 export NDK_SYSROOT_LIB="$ANDROID_NDK/toolchains/llvm/prebuilt/$_host/sysroot/usr/lib/aarch64-linux-android"
 
@@ -51,7 +68,8 @@ export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 
 # Whichever single device is attached, unless SERIAL is set.
 if [ -z "${SERIAL:-}" ]; then
-  _ready=$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}')
+  # No adb (a build machine) is fine: no device then.
+  _ready=$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}') || true
   if [ "$(printf '%s\n' "$_ready" | grep -c .)" = "1" ]; then
     SERIAL="$_ready"
   fi

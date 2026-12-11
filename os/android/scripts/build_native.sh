@@ -12,12 +12,19 @@ JOBS="${1:-$(( $(nproc) > 3 ? $(nproc) - 2 : 1 ))}"
 [ -d "$ANDROID_NDK" ] || { echo "no NDK at $ANDROID_NDK"; exit 1; }
 
 python "$APP_DIR/scripts/materialize_symlinks.py"
-"$APP_DIR/scripts/setup_host_tools.sh"
+bash "$APP_DIR/scripts/setup_host_tools.sh"
 
 # Snapdragon 865 and every Android 10+ arm64 device we target are ARMv8.2:
 # inline LSE atomics instead of outline-atomic calls, and native ELF TLS
 # (API 29+) instead of emulated TLS. Both are hot in the guest thread.
 CPU_FLAGS="-march=armv8.2-a -fno-emulated-tls"
+# Host shader tools from setup_host_tools.sh (Windows: the DXC bin directory
+# holding dxc.exe; elsewhere: the directory of the newer libdxcompiler.so).
+if [ "$NDK_HOST" = windows-x86_64 ]; then
+  DXC_LIBRARY_DIR="$REPO/out/host-tools/dxc/bin/x64"
+else
+  DXC_LIBRARY_DIR="$REPO/out/host-tools/dxc/lib"
+fi
 if [ ! -f "$BUILD_DIR/build.ninja" ] || ! grep -q -- "-fno-emulated-tls" "$BUILD_DIR/CMakeCache.txt"; then
   echo "== configuring $BUILD_TYPE in $BUILD_DIR"
   cmake -S "$REPO" -B "$BUILD_DIR" -G Ninja \
@@ -33,9 +40,9 @@ if [ ! -f "$BUILD_DIR/build.ninja" ] || ! grep -q -- "-fno-emulated-tls" "$BUILD
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DREXGLUE_ENABLE_TRACY=OFF \
-    -DGTA4_NATIVE_SPIRV_VAL="$(cygpath -m "$ANDROID_NDK/shader-tools/windows-x86_64/spirv-val.exe")" \
-    -DGTA4_NATIVE_GLSLANG_VALIDATOR="$(cygpath -m "$REPO/out/host-tools/glslang/bin/glslangValidator.exe")" \
-    -DGTA4_NATIVE_DXC_LIBRARY_PATH="$(cygpath -m "$REPO/out/host-tools/dxc/bin/x64")"
+    -DGTA4_NATIVE_SPIRV_VAL="$(cygpath -m "$ANDROID_NDK/shader-tools/$NDK_HOST/spirv-val$HOST_EXE")" \
+    -DGTA4_NATIVE_GLSLANG_VALIDATOR="$(cygpath -m "$REPO/out/host-tools/glslang/bin/glslangValidator$HOST_EXE")" \
+    -DGTA4_NATIVE_DXC_LIBRARY_PATH="$(cygpath -m "$DXC_LIBRARY_DIR")"
 fi
 
 # Calls between unhooked recompiled functions bypass the weak sub_X aliases so
@@ -52,7 +59,13 @@ else
 fi
 echo "== building with $JOBS jobs"
 # Every behaviour-changing cvar must be in the hack registry (safe mode).
-python "$REPO/glue/rexglue-sdk-main/gta4-recomp/tools/check_hack_registry.py" || { echo "!! hack registry check failed"; exit 1; }
+# The checker was not published with the sources; skip it when it is absent.
+HACK_REGISTRY_CHECK="$REPO/glue/rexglue-sdk-main/gta4-recomp/tools/check_hack_registry.py"
+if [ -f "$HACK_REGISTRY_CHECK" ]; then
+  python "$HACK_REGISTRY_CHECK" || { echo "!! hack registry check failed"; exit 1; }
+else
+  echo "== hack registry check skipped (tools/check_hack_registry.py is not in the repository)"
+fi
 cmake --build "$BUILD_DIR" --target LibertyRecomp -- -j"$JOBS" || { echo "!! native build failed"; exit 1; }
 
 echo "== staging libraries"

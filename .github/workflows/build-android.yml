@@ -1,0 +1,105 @@
+name: Android APK (preview)
+
+# Builds "Liberty Preview" (com.libertyrecomp.preview): the release build as a
+# separate app that installs next to the regular one. The APK is attached to
+# the run as an artifact.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      NDK_VER: 29.0.14206865
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 6G
+      CCACHE_COMPRESS: 'true'
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Host tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build ccache
+          pip install 'cmake>=3.31,<4'
+          cmake --version
+
+      - name: Android SDK and NDK
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" "ndk;$NDK_VER" "platforms;android-35" "build-tools;34.0.0" > /dev/null
+          # The runner points ANDROID_NDK at its own default NDK.
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/$NDK_VER" >> "$GITHUB_ENV"
+
+      - name: Dependencies
+        run: python tools/setup_repo.py --jobs 8
+
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .ccache
+            out/build/android-arm64/thinlto-cache
+          key: android-native-${{ github.sha }}
+          restore-keys: android-native-
+
+      - name: Vulkan driver proxy
+        run: bash os/android/scripts/build_driver_proxy.sh
+
+      - name: Native libraries
+        env:
+          STRIP: '1'
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          bash os/android/scripts/build_native.sh 4
+          ccache --show-stats || true
+
+      - name: APK
+        run: |
+          export ORG_GRADLE_PROJECT_libertyVersionCode=$((1000 + GITHUB_RUN_NUMBER))
+          export ORG_GRADLE_PROJECT_libertyBuildLabel="${GITHUB_SHA::7}"
+          bash os/android/scripts/build_apk.sh preview
+          mkdir -p dist
+          cp os/android/app/build/outputs/apk/preview/app-preview.apk \
+            "dist/LibertyPreview-${GITHUB_SHA::7}.apk"
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LibertyPreview-${{ github.sha }}
+          path: dist/*.apk
+          retention-days: 30
+          compression-level: 0
