@@ -24,44 +24,69 @@ namespace {
 
 std::atomic<uint64_t> g_stale_objects{0};
 
-// Recently confirmed readable 4 KB pages, valid while their heap's access
-// epoch is unchanged (it reads 0 during a mutation and moves after it).
+// Recently confirmed readable 4 KB pages (and whether they are writable too),
+// valid while their heap's access epoch is unchanged (it reads 0 during a
+// mutation and moves after it).
 struct ReadablePage {
   const void* heap = nullptr;
   uint64_t epoch = 0;
   uint32_t page = UINT32_MAX;
+  bool writable = false;
 };
 thread_local ReadablePage t_readable_pages[16];
 thread_local uint32_t t_readable_cursor = 0;
 
-bool PageReadable(rex::memory::Memory* memory, uint32_t address) {
+enum class Access { kNone, kRead, kReadWrite };
+
+// The guest's own protection of the page (QueryRangeAccess reads the page
+// table, not the host protection used for write watches).
+Access PageAccessOf(rex::memory::Memory* memory, uint32_t address) {
   auto* heap = memory->LookupHeap(address);
-  if (!heap) return false;
+  if (!heap) return Access::kNone;
   const uint64_t epoch = heap->access_epoch();
   const uint32_t page = address >> 12;
   for (const ReadablePage& cached : t_readable_pages) {
-    if (cached.page == page && cached.heap == heap && cached.epoch == epoch && epoch) return true;
+    if (cached.page == page && cached.heap == heap && cached.epoch == epoch && epoch) {
+      return cached.writable ? Access::kReadWrite : Access::kRead;
+    }
   }
   const uint32_t first = page << 12;
   using rex::memory::PageAccess;
   const auto access = heap->QueryRangeAccess(first, first + 0xFFF);
-  const bool readable = access == PageAccess::kReadOnly || access == PageAccess::kReadWrite ||
-                        access == PageAccess::kExecuteReadOnly ||
-                        access == PageAccess::kExecuteReadWrite;
+  const bool writable =
+      access == PageAccess::kReadWrite || access == PageAccess::kExecuteReadWrite;
+  const bool readable = writable || access == PageAccess::kReadOnly ||
+                        access == PageAccess::kExecuteReadOnly;
   if (readable && epoch) {
-    t_readable_pages[t_readable_cursor++ % 16] = {heap, epoch, page};
+    t_readable_pages[t_readable_cursor++ % 16] = {heap, epoch, page, writable};
   }
-  return readable;
+  return writable ? Access::kReadWrite : readable ? Access::kRead : Access::kNone;
 }
 
-bool Readable(uint32_t address, uint32_t bytes) {
+// Every page of [address, address + bytes) has at least `needed` access.
+bool RangeHas(uint32_t address, uint32_t bytes, Access needed) {
   if (!address || !bytes || uint64_t(address) + bytes > uint64_t(UINT32_MAX) + 1) return false;
   auto* runtime = rex::Runtime::instance();
   auto* memory = runtime ? runtime->memory() : nullptr;
   if (!memory) return false;
-  const uint32_t end = uint32_t(uint64_t(address) + bytes - 1);
-  if (!PageReadable(memory, address)) return false;
-  return (end >> 12) == (address >> 12) || PageReadable(memory, end);
+  const uint32_t last_page = uint32_t(uint64_t(address) + bytes - 1) >> 12;
+  for (uint32_t page = address >> 12; page <= last_page; ++page) {
+    const Access access = PageAccessOf(memory, page == address >> 12 ? address : page << 12);
+    if (access == Access::kNone || (needed == Access::kReadWrite && access != needed)) return false;
+  }
+  return true;
+}
+
+bool Readable(uint32_t address, uint32_t bytes) { return RangeHas(address, bytes, Access::kRead); }
+
+bool Writable(uint32_t address, uint32_t bytes) {
+  return RangeHas(address, bytes, Access::kReadWrite);
+}
+
+uint32_t LoadU32(uint32_t address) {
+  auto* runtime = rex::Runtime::instance();
+  uint8_t* base = runtime->memory()->virtual_membase();
+  return REX_LOAD_U32(address);
 }
 
 }  // namespace
@@ -76,22 +101,30 @@ static bool GuardedMatrixCopy(PPCContext& ctx, uint8_t* base, uint32_t object_of
   if (!REXCVAR_GET(gta4_stale_object_guard)) return true;
   const uint32_t owner = ctx.r3.u32;
   const uint32_t out = ctx.r4.u32;
+  // Which link of the chain failed, for the log.
+  const char* stage = "owner";
+  uint32_t link = 0;
   bool valid = Readable(owner + object_offset, 4) && Readable(owner + table_offset, 4) &&
                Readable(out, 64);
   const uint32_t object = valid ? REX_LOAD_U32(owner + object_offset) : 0;
   if (valid && object) {
+    stage = "object";
     valid = Readable(object, 80);
-    const uint32_t link = valid ? REX_LOAD_U32(object + 4) : 0;
+    link = valid ? REX_LOAD_U32(object + 4) : 0;
+    if (valid) stage = "link";
     valid = valid && Readable(link + 12, 4);
     const uint32_t typed = valid ? REX_LOAD_U32(link + 12) : 0;
+    if (valid) stage = "typed";
     valid = valid && Readable(typed + 4, 1);
   }
   if (valid) return true;
   const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
-  if (count <= 8 || !(count % 1024)) {
+  if (count <= 32 || !(count % 1024)) {
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                        "stale-object-guard: #%llu %s owner=%08X object=%08X out=%08X",
-                        static_cast<unsigned long long>(count), name, owner, object, out);
+                        "stale-object-guard: #%llu %s owner=%08X object=%08X link=%08X "
+                        "failed=%s out=%08X",
+                        static_cast<unsigned long long>(count), name, owner, object, link, stage,
+                        out);
   }
   if (Readable(out, 64)) {
     // The title's no-object path: identity rotation, zero translation, with
@@ -110,15 +143,43 @@ static bool GuardedMatrixCopy(PPCContext& ctx, uint8_t* base, uint32_t object_of
 // child's words at +100 and +108 straight away: the same freed-object race, a
 // crash with the game standing still (2026-10-09). The edit that
 // tools/apply_generated_patches.py makes in the generated code asks here and,
-// for a child that no longer leads to mapped memory, takes the title's
-// empty-table path.
+// for a child that is no longer a live object, takes the title's empty-table
+// path (the entity's own instance at +48 instead of the child).
+//
+// A child has the layout of that instance: it writes +52, +56, +100 and +108,
+// and sub_8296E638 (its only caller is this loop) runs entry_count at +1184
+// over 176-byte vector entries from +128, so at most (1184 - 128) / 176 = 6.
+// A live child is therefore 16-byte aligned and writable through +1187 with
+// an entry count of 0..6. "Readable" alone was not enough: crashes on
+// 2026-12-07..12 came from children that pointed into the title's read-only
+// data (0x832FFE40, 0x832FFEC0: an object header read as a pointer once its
+// memory was reused) and sub_8296B0E8 then stored into it.
+namespace {
+constexpr uint32_t kChildBytes = 1188;
+constexpr uint32_t kChildEntryCountOffset = 1184;
+constexpr int32_t kChildMaxEntries = 6;
+}  // namespace
+
 extern "C" bool GTA4_StaleChildGuard(uint32_t child) {
-  if (!REXCVAR_GET(gta4_stale_object_guard) || Readable(child + 100, 12)) return true;
+  if (!REXCVAR_GET(gta4_stale_object_guard)) return true;
+  const char* reason = nullptr;
+  int32_t entries = 0;
+  if (child & 0xF) {
+    reason = "misaligned";
+  } else if (!Writable(child, kChildBytes)) {
+    reason = Readable(child, 4) ? "read-only" : "unmapped";
+  } else {
+    entries = int32_t(LoadU32(child + kChildEntryCountOffset));
+    if (entries < 0 || entries > kChildMaxEntries) reason = "entry-count";
+  }
+  if (!reason) return true;
   const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
-  if (count <= 8 || !(count % 1024)) {
+  if (count <= 32 || !(count % 1024)) {
+    const uint32_t word0 = Readable(child, 4) ? LoadU32(child) : 0;
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                        "stale-object-guard: #%llu sub_8297CE78 child=%08X",
-                        static_cast<unsigned long long>(count), child);
+                        "stale-object-guard: #%llu sub_8297CE78 child=%08X reason=%s word0=%08X "
+                        "entries=%d",
+                        static_cast<unsigned long long>(count), child, reason, word0, entries);
   }
   return false;
 }

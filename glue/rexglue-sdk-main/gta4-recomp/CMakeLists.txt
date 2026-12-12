@@ -398,7 +398,10 @@ elseif(ANDROID)
     # way round) and a later division yields Inf/NaN. The desktop builds
     # compile all of this code with -ffp-model=strict (LibertyRecomp,
     # LibertyRecompLib and the SDK's own CMakeLists); Android had dropped it.
-    option(LIBERTY_ANDROID_STRICT_FP "Strict FP model (FPCR-aware) for the recompiled game code" ON)
+    # Tried on 2026-12-12 against the physics blow-ups (cars and ragdolls
+    # launched, then a crash in sub_8296B0E8): no change, a little slower.
+    # Off by default until something shows it matters.
+    option(LIBERTY_ANDROID_STRICT_FP "Strict FP model (FPCR-aware) for the recompiled game code" OFF)
     if(LIBERTY_ANDROID_STRICT_FP)
         target_compile_options(LibertyRecomp PRIVATE -ffp-model=strict)
     endif()
