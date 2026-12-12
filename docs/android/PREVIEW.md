@@ -7,13 +7,14 @@ its installed game and saves untouched.
 
 ## Getting a preview build
 
-Every push to this repository builds one (workflow
-[`Android APK (preview)`](../../.github/workflows/build-android.yml)):
-
-1. Open the repository's **Actions** tab and the newest run of **Android APK (preview)** that
-   finished with a green check.
-2. Under **Artifacts**, download `LibertyPreview-<commit>` (a zip with the APK inside; a GitHub
-   account is needed to download artifacts). Unzip it.
+- **Releases:** builds meant for testing are published as **pre-releases** on the repository's
+  Releases page, with notes on what changed. Download `LibertyPreview-<commit>.apk` from the
+  release's assets; no GitHub account is needed.
+- **Every push** also builds one (workflow
+  [`Android APK (preview)`](../../.github/workflows/build-android.yml)): open the **Actions** tab,
+  the newest run of **Android APK (preview)** with a green check, and download
+  `LibertyPreview-<commit>` under **Artifacts** (a zip with the APK inside; artifacts need a
+  GitHub account).
 
 The version name tells which commit a build comes from, for example `0.5.9.3-preview+3bc829c`.
 The version code is the commit time in minutes, so a newer commit always installs over an older

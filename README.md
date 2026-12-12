@@ -36,9 +36,10 @@ What the fork has added so far ([CHANGELOG.md](CHANGELOG.md)):
 
 Test device: Retroid Pocket Flip 2 (Snapdragon 865 / Adreno 650, Android 13).
 
-**Test builds:** the newest green run of
-[Android APK (preview)](../../actions/workflows/build-android.yml) → *Artifacts*. See
-[PREVIEW.md](docs/android/PREVIEW.md) for installing them and for what to send back after a test.
+**Test builds:** published as **[pre-releases](../../releases)** (no GitHub account needed), and
+every push leaves one in its [Android APK (preview)](../../actions/workflows/build-android.yml)
+run under *Artifacts*. See [PREVIEW.md](docs/android/PREVIEW.md) for installing them and for
+what to send back after a test.
 
 ## The original project
 
