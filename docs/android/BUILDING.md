@@ -99,13 +99,14 @@ push (documentation-only changes excepted) and on demand:
    (the unstripped `libmain.so`, zstd-compressed, for symbolizing crash reports; see
    [CRASH_INVESTIGATION.md](CRASH_INVESTIGATION.md#2-from-the-native-address-to-the-powerpc-instruction)).
 
-**Pre-releases:** on the repository's **Actions** tab, open **Android APK (preview)**, press
-**Run workflow**, pick the branch and tick **Publish this build as a pre-release**. The run builds
-as usual and then publishes the APK and the symbols as a GitHub pre-release with the tag
-`preview-<commit>`. Pushing such a tag does the same. The release text is
-[`.github/preview-release-notes.md`](../../.github/preview-release-notes.md): update it before
-publishing; `@SHORT_SHA@`, `@VERSION_CODE@`, `@SHA256@` and the other placeholders are filled in
-by the workflow.
+**Pre-releases:** on the repository's **Releases** page, draft a new release with a new tag
+`preview-<commit>` (target: the branch or commit to publish), tick **Set as a pre-release**,
+leave the text empty and publish it. The workflow then builds that commit and attaches the APK
+and the symbols to the release, and fills in its text from
+[`.github/preview-release-notes.md`](../../.github/preview-release-notes.md) (update that file
+first; `@SHORT_SHA@`, `@VERSION_CODE@`, `@SHA256@` and the other placeholders are filled in).
+Once the workflow is on the default branch, **Actions** → **Android APK (preview)** →
+**Run workflow** with **Publish this build as a pre-release** ticked does all of this in one step.
 
 A first build takes about 25 minutes; ccache and the ThinLTO cache are kept between runs. When a
 step fails, [`.github/ci-step.sh`](../../.github/ci-step.sh) also turns its error lines and the

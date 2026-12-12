@@ -2,10 +2,11 @@ name: Android APK (preview)
 
 # Builds "Liberty Preview" (com.libertyrecomp.preview): the release build as a
 # separate app that installs next to the regular one. The APK and the
-# unstripped libmain.so are attached to the run as artifacts. Running the
-# workflow by hand with "Publish as a pre-release" ticked (or pushing a tag
-# named preview-<commit>) also publishes them as a GitHub pre-release, with
-# .github/preview-release-notes.md as its text.
+# unstripped libmain.so are attached to the run as artifacts. Publishing a
+# GitHub release whose tag starts with preview- (or running the workflow by
+# hand with "Publish this build as a pre-release" ticked, once this file is on
+# the default branch) also attaches them to that pre-release and fills in its
+# text from .github/preview-release-notes.md when it was left empty.
 
 on:
   workflow_dispatch:
@@ -14,9 +15,10 @@ on:
         description: 'Publish this build as a pre-release (tag preview-<commit>)'
         type: boolean
         default: false
+  release:
+    types: [published]
   push:
     branches: ['**']
-    tags: ['preview-*']
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
@@ -129,7 +131,9 @@ jobs:
           compression-level: 0
 
   release:
-    if: startsWith(github.ref, 'refs/tags/preview-') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    if: >-
+      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'preview-')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish)
     needs: apk
     runs-on: ubuntu-24.04
     permissions:
@@ -145,6 +149,7 @@ jobs:
       - name: Publish the pre-release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           short="${GITHUB_SHA::7}"
           apk="dist/LibertyPreview-${short}.apk"
@@ -154,12 +159,18 @@ jobs:
               -e "s|@VERSION_NAME@|${base}-preview+${short}|g" \
               -e "s|@VERSION_CODE@|${code}|g" -e "s|@SHA256@|$(sha256sum "$apk" | cut -d' ' -f1)|g" \
               .github/preview-release-notes.md > notes.md
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            tag="$GITHUB_REF_NAME"
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            # A release published on GitHub: add the files, and the text if it has none.
+            tag="$RELEASE_TAG"
+            sed -i "s|@TAG@|${tag}|g" notes.md
+            gh release upload "$tag" dist/* --clobber
+            if [ -z "$(gh release view "$tag" --json body --jq .body)" ]; then
+              gh release edit "$tag" --notes-file notes.md
+            fi
           else
+            # A hand-started run: create the tag at this commit and the pre-release.
             tag="preview-${short}"
+            sed -i "s|@TAG@|${tag}|g" notes.md
+            gh release create "$tag" dist/* --prerelease --target "$GITHUB_SHA" \
+              --title "Liberty Preview ${short} (test build)" --notes-file notes.md
           fi
-          sed -i "s|@TAG@|${tag}|g" notes.md
-          # A hand-run publish creates the tag at this commit; a tag push has it already.
-          gh release create "$tag" dist/* --prerelease --target "$GITHUB_SHA" \
-            --title "Liberty Preview ${short} (test build)" --notes-file notes.md
