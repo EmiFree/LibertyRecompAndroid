@@ -1,8 +1,7 @@
 # Building the Android APK
 
-The Android build has only been done on **Windows with Git Bash**. The scripts use `cygpath` and
-Windows host tools (`dxc.exe`, `glslangValidator.exe`). Building on Linux or macOS needs small
-changes to `os/android/scripts/env.sh`, `build_native.sh` and `setup_host_tools.sh`.
+The same scripts build the APK on **Windows with Git Bash** and on **Linux (x86-64)**, and
+**GitHub Actions** builds a test APK on every push ([below](#github-actions)). macOS is untested.
 
 The generated C++ for the game is checked in, as it is upstream, so building needs no game files.
 
@@ -63,7 +62,63 @@ Notes:
   enables profile-guided optimization (see [PORTING.md](PORTING.md#1-building-for-android)).
 - APKs built on different machines are signed with different debug keys. A device then has to
   uninstall the old build before installing the new one, which deletes the game and saves (see
-  [INSTALL.md](INSTALL.md#upgrading-to-a-newer-version)).
+  [INSTALL.md](INSTALL.md#upgrading-to-a-newer-version)). For testing, use the
+  [preview build type](#preview-builds) instead: it installs next to the regular app and every
+  preview build is signed with the same key.
+- `build_native.sh` runs `tools/check_hack_registry.py` when it exists. That checker was never
+  committed, so the step is skipped with a note.
+
+## Building on Linux
+
+Tested on Ubuntu 24.04 (x86-64). The steps are the same as above; the differences:
+
+| | Linux |
+|---|---|
+| Android SDK and NDK | `sdkmanager "ndk;29.0.14206865" "platforms;android-35" "build-tools;34.0.0"`. `env.sh` looks in `~/Android/Sdk`; set `ANDROID_HOME` / `ANDROID_NDK` otherwise. |
+| JDK | 17 or newer; `env.sh` takes the one that provides `java` on `PATH` unless `JAVA_HOME` is set. |
+| CMake | 3.29 or newer (Ubuntu 24.04 ships 3.28: `pip install 'cmake>=3.31,<4'`), plus Ninja and Python 3. |
+| DXC | `setup_host_tools.sh` downloads DXC 1.9 for Linux into `out/host-tools/dxc`. The bundled `dxc-linux` from XenosRecomp loads its `libdxcompiler.so` through `LD_LIBRARY_PATH`, as on macOS. Set `DXC_LINUX_URL` if the GitHub API cannot be reached; any `libdxcompiler.so` 1.9 (for example from the Vulkan SDK) placed in `out/host-tools/dxc/lib` also works. |
+| glslang | glslang 16.6.0 for Linux, downloaded into `out/host-tools/glslang`. |
+| spirv-val | From the NDK (`shader-tools/linux-x86_64`). |
+
+On Linux and macOS, `env.sh` replaces `cygpath` with a pass-through and `python` with `python3`
+where needed. The scripts are run with `bash` (they are not marked executable in the checkout).
+
+A full first build takes about 10 minutes on a 4-core machine; ThinLTO's cache makes later
+links fast.
+
+## GitHub Actions
+
+[`.github/workflows/build-android.yml`](../../.github/workflows/build-android.yml) runs on every
+push (documentation-only changes excepted) and on demand:
+
+1. Frees disk space on the runner, installs CMake, Ninja, ccache, the NDK and the SDK platform.
+2. `python tools/setup_repo.py` fetches the pinned dependencies and applies their patches.
+3. `build_driver_proxy.sh`, `STRIP=1 build_native.sh 4` and `build_apk.sh preview`.
+4. Uploads two artifacts: `LibertyPreview-<commit>` (the APK) and `libmain-symbols-<commit>`
+   (the unstripped `libmain.so`, zstd-compressed, for symbolizing crash reports; see
+   [CRASH_INVESTIGATION.md](CRASH_INVESTIGATION.md#2-from-the-native-address-to-the-powerpc-instruction)).
+
+A first build takes about 25 minutes; ccache and the ThinLTO cache are kept between runs. When a
+step fails, [`.github/ci-step.sh`](../../.github/ci-step.sh) also turns its error lines and the
+end of its output into error annotations of the run, so the cause shows on the run's summary
+page and through the check-runs API without opening the full log.
+
+## Preview builds
+
+`build_apk.sh preview` builds the `preview` build type
+([`app/build.gradle.kts`](../../os/android/app/build.gradle.kts)): the release build with
+application ID `com.libertyrecomp.preview` and the name **Liberty Preview**, so it installs next
+to the regular app with its own data folder. Details for testers are in
+[PREVIEW.md](PREVIEW.md).
+
+- **Signing:** `os/android/signing/preview.keystore`, kept in the repository on purpose, so that
+  every preview APK, whoever builds it, installs over the previous one without uninstalling (which
+  would delete the installed game). It signs nothing else.
+- **Version:** the version code is the commit time in minutes since 2023-11-14 and the version
+  name ends in `-preview+<commit>`. A local build and a CI build of the same commit agree, and a
+  newer commit always installs over an older one. `ORG_GRADLE_PROJECT_libertyVersionCode` and
+  `ORG_GRADLE_PROJECT_libertyBuildLabel` override them.
 
 ## Development helpers
 
@@ -76,6 +131,7 @@ Notes:
 | `fps.sh [seconds]` | Measure the presented frame rate through SurfaceFlinger |
 | `cpu_frame.sh`, `gpu_counters.sh` | CPU and Adreno GPU profiling helpers |
 | `symbolize.sh` | Symbolize a native crash backtrace |
+| `tombstone_fault.py <crash.tombstone.pb>` | Recover the real fault address and registers of a guest crash from a crash report's tombstone ([CRASH_INVESTIGATION.md](CRASH_INVESTIGATION.md#1-the-real-fault-behind-the-sigabrt)) |
 
 `os/android/android_args/` holds the settings profiles used during development:
 `perf.txt` (older handheld profile), `debug.txt` (verbose logging) and `rewrite_off.txt`

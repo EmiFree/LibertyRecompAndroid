@@ -13,6 +13,37 @@ Mesa Turnip driver. There is no emulator in between.
     <img src="docs/android/images/ingame.jpg" alt="GTA IV running on a Retroid Pocket 5" width="800"/>
 </p>
 
+## About this fork
+
+The original project went on hiatus in October 2026 and asked for work to continue in forks.
+**This fork continues it**, starting from 0.5.9.3, with stability first.
+
+**Current work: the crashes after "flying cars".** On 0.5.9.3 the game crashes to the home screen
+every 6 to 30 minutes (about 10 on average), usually right after a car or a character's ragdoll is
+launched into the air. The crashes have been traced to stale objects in the physics code's child
+tables; every access to those tables is now guarded, and the search for the code that frees the
+objects too early continues. The analysis, the evidence and what was ruled out are in
+**[CRASH_INVESTIGATION.md](docs/android/CRASH_INVESTIGATION.md)**.
+
+What the fork has added so far ([CHANGELOG.md](CHANGELOG.md)):
+
+- **Crash guards** on all eight child-table loads in the physics code (one before).
+- **Builds on Linux and in GitHub Actions:** every push produces a test APK and its debug symbols.
+- **Preview builds:** "Liberty Preview" installs next to the regular app, so fixes can be tested
+  without risking the installed game and saves ([PREVIEW.md](docs/android/PREVIEW.md)).
+- **Crash tooling:** [`tombstone_fault.py`](os/android/scripts/tombstone_fault.py) recovers the
+  real fault behind a crash report's SIGABRT.
+
+Test device: Retroid Pocket Flip 2 (Snapdragon 865 / Adreno 650, Android 13).
+
+**Test builds:** the newest green run of
+[Android APK (preview)](../../actions/workflows/build-android.yml) → *Artifacts*. See
+[PREVIEW.md](docs/android/PREVIEW.md) for installing them and for what to send back after a test.
+
+## The original project
+
+The notice below is the original author's, kept as written.
+
 **DISCLAIMER!**
 
 # !!! THIS PROJECT IS ON HIATUS.
@@ -195,7 +226,10 @@ The full walkthrough, including the `install/` folder and older versions, is in
 | [Installation and first launch](docs/android/INSTALL.md) | Installing the APK, copying the game files, the first-run installer, upgrading |
 | [Advanced configuration](docs/android/ADVANCED.md) | `args.txt` settings, live tuning, driver selection, logs, performance presets |
 | [What was done for Android](docs/android/PORTING.md) | Technical write-up of the port: build, platform layer, driver, renderer and stability work |
-| [Building from source](docs/android/BUILDING.md) | Building the APK yourself |
+| [Building from source](docs/android/BUILDING.md) | Building the APK yourself on Windows or Linux, GitHub Actions, preview builds |
+| [Preview builds](docs/android/PREVIEW.md) | Installing test builds next to the regular app, moving saves, sending logs |
+| [Crash investigation](docs/android/CRASH_INVESTIGATION.md) | The "flying cars" crashes: analysis, ruled-out causes, guards, open questions |
+| [Changelog](CHANGELOG.md) | Changes in this fork since 0.5.9.3 |
 | [Upstream README](README_UPSTREAM.md) | The original Liberty Recompiled README (desktop builds, mods, online) |
 
 ## Credits

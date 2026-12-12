@@ -1,0 +1,87 @@
+# Preview builds: testing fixes
+
+Fixes are tested in **preview builds** before they reach a release. A preview build is the
+release build of a commit, installed as a **separate app**, **Liberty Preview**
+(`com.libertyrecomp.preview`). It runs next to the regular Liberty Recompiled app, which keeps
+its installed game and saves untouched.
+
+## Getting a preview build
+
+Every push to this repository builds one (workflow
+[`Android APK (preview)`](../../.github/workflows/build-android.yml)):
+
+1. Open the repository's **Actions** tab and the newest run of **Android APK (preview)** that
+   finished with a green check.
+2. Under **Artifacts**, download `LibertyPreview-<commit>` (a zip with the APK inside; a GitHub
+   account is needed to download artifacts). Unzip it.
+
+The version name tells which commit a build comes from, for example `0.5.9.3-preview+3bc829c`.
+The version code is the commit time in minutes, so a newer commit always installs over an older
+one, whether it was built by CI or locally ([BUILDING.md](BUILDING.md#preview-builds)).
+
+All preview builds are signed with the same key
+([`os/android/signing/preview.keystore`](../../os/android/signing/preview.keystore), public on
+purpose), so each one installs as an update of the previous one and keeps the game and saves.
+The key signs nothing but `com.libertyrecomp.preview`.
+
+## Installing
+
+On the device, open the APK and allow installing from that source. Or, with a computer and
+USB debugging on (*Developer options > USB debugging*):
+
+```bash
+adb install -r LibertyPreview-3bc829c.apk
+```
+
+`adb install` reports the reason when Android refuses a package (for example
+`INSTALL_FAILED_VERSION_DOWNGRADE`); the installer on the device only says "invalid".
+
+The first time, install the game into Liberty Preview the same way as into the regular app
+(launcher > **Game** > disc image and Title Update > **Install**; about 7 GB).
+
+## Moving saves into Liberty Preview
+
+Saves belong to a profile whose ID is random per installation. They live in
+`Android/data/<package>/files/LibertyRecomp/saves/<profile ID>/545407F2/00000001/SGTA4xx`, and
+the profile ID itself is stored in `saves/liberty_live_identity.bin`. To take saves along, copy
+**the whole `saves` folder, including `liberty_live_identity.bin`**.
+
+On Android 11 and newer, `Android/data` of other apps cannot be reached by ordinary file
+managers, and on Android 13 MTP shows it empty. Two ways work:
+
+**adb (from any computer):**
+
+```bash
+adb pull /sdcard/Android/data/com.libertyrecomp/files/LibertyRecomp/saves ~/LibertySaves
+```
+```bash
+adb shell am force-stop com.libertyrecomp.preview
+```
+```bash
+adb shell "cp -r /sdcard/Android/data/com.libertyrecomp/files/LibertyRecomp/saves/. /sdcard/Android/data/com.libertyrecomp.preview/files/LibertyRecomp/saves/"
+```
+
+The first command keeps a backup on the computer.
+
+**On the device:** Shizuku (started through *Developer options > Wireless debugging*) gives a file
+manager such as ZArchiver access to `Android/data`. Copy, do not move: leave the original saves
+in the regular app.
+
+## Reporting a test
+
+Start the game with **Play (Debug Log)**, play as usual (driving, collisions, firefights) and
+note what happened: whether something was launched into the air, whether and when the game
+crashed, and whether it ran slower than the regular app.
+
+Then send the logs:
+
+```bash
+adb pull /sdcard/Android/data/com.libertyrecomp.preview/files/debug_logs ~/LibertyLogs
+```
+```bash
+adb pull /sdcard/Android/data/com.libertyrecomp.preview/files/crash_reports ~/LibertyLogs
+```
+
+`crash_reports` holds a text report and the raw tombstone (`.tombstone.pb`) for every crash; the
+tombstone is what [`tombstone_fault.py`](../../os/android/scripts/tombstone_fault.py) reads the
+real fault from ([CRASH_INVESTIGATION.md](CRASH_INVESTIGATION.md#method)).

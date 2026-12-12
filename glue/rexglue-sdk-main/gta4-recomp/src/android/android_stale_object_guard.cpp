@@ -157,8 +157,9 @@ static bool GuardedMatrixCopy(PPCContext& ctx, uint8_t* base, uint32_t object_of
 // A live child is therefore 16-byte aligned and writable through +1187 with
 // an entry count of 0..6. "Readable" alone was not enough: crashes on
 // 2026-12-07..12 came from children that pointed into the title's read-only
-// data (0x832FFE40, 0x832FFEC0: an object header read as a pointer once its
-// memory was reused) and sub_8296B0E8 then stored into it.
+// data (entries at 0x832FFF40 and 0x832FFEC0, recurring exactly: most likely an
+// object header read as a pointer once the child's memory was reused) and
+// sub_8296B0E8 then stored into them.
 namespace {
 constexpr uint32_t kChildBytes = 1188;
 constexpr uint32_t kChildEntryCountOffset = 1184;

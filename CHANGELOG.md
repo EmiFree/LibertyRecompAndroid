@@ -1,0 +1,45 @@
+# Changelog
+
+Changes in this fork since the original project's last version,
+[0.5.9.3](https://github.com/vaduur/LibertyRecompAndroid) (commit `e6a8b0a`, October 2026). The
+app still reports 0.5.9.3; test builds add `-preview+<commit>` ([PREVIEW.md](docs/android/PREVIEW.md)).
+
+## Unreleased
+
+### Stability
+
+- **Crashes in the physics code after cars or ragdolls are launched into the air** (mitigated,
+  root cause open). Every load of a child object from an instance's child table is now checked:
+  eight loads in seven functions (`sub_8297CE78` twice, `sub_8297AF90`, `sub_8297B1B8`,
+  `sub_8297B798`, `sub_82998860`, `sub_829C06A0`, `sub_829CB3B8`), where only one was checked
+  before. A child that is no longer a live object (misaligned, not writable, or with an
+  impossible entry count) is replaced by the instance itself. `3bc829c`, `5cabb51`.
+  Full write-up: [CRASH_INVESTIGATION.md](docs/android/CRASH_INVESTIGATION.md).
+- The stale-object guard logs why it rejected a pointer (reason, first word, entry count, the
+  failing link of a pointer chain), to find out which object is freed too early. `5cabb51`.
+
+### Build and testing
+
+- The APK builds on **Linux** as well as on Windows (Git Bash): `env.sh`, `setup_host_tools.sh`,
+  `build_native.sh` and `materialize_symlinks.py` handle both. `cfbd8a9`.
+- **GitHub Actions** builds a test APK on every push, with the unstripped `libmain.so` as a
+  second artifact for symbolizing crash reports. A failing step reports its error lines as run
+  annotations. `cfbd8a9`, `0ec303c`.
+- **Preview build type:** "Liberty Preview" (`com.libertyrecomp.preview`) installs next to the
+  regular app, signed with a shared preview key, with the commit time as version code, so test
+  builds update each other without losing the installed game. `cfbd8a9`, `b7523dd`.
+- The missing `tools/check_hack_registry.py` no longer stops `build_native.sh`. `cfbd8a9`.
+
+### Tools and documentation
+
+- `os/android/scripts/tombstone_fault.py` recovers the real fault address and registers of a
+  guest crash from a crash report's tombstone.
+- New: [CRASH_INVESTIGATION.md](docs/android/CRASH_INVESTIGATION.md),
+  [PREVIEW.md](docs/android/PREVIEW.md). Updated: [BUILDING.md](docs/android/BUILDING.md)
+  (Linux, GitHub Actions, preview builds), [PORTING.md](docs/android/PORTING.md) (stability).
+
+### Tried and reverted
+
+- `-ffp-model=strict` for the recompiled game code, as the desktop builds use: no effect on the
+  physics crashes and slightly slower, so it is off by default again
+  (`LIBERTY_ANDROID_STRICT_FP`). `8b66209`, `5cabb51`.

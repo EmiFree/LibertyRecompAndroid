@@ -1,0 +1,179 @@
+# Crash investigation: "flying cars" and crashes in the physics code
+
+Status: **mitigated, root cause open** (December 2026).
+
+Players reported crashes to the home screen every 6 to 30 minutes of play (about 10 on average)
+on 0.5.9.3. Most of them follow a physics blow-up: **a car, or a character's ragdoll, is
+suddenly launched into the air**, and the game crashes shortly afterwards. This document records
+how the crashes were analysed, what was ruled out, what was changed, and what is still unknown.
+
+Test device: Retroid Pocket Flip 2 (Snapdragon 865 / Adreno 650, Android 13, bundled Turnip).
+
+## Summary
+
+- Every crash is a **SIGSEGV in the recompiled game code**, in the physics update the main game
+  thread runs every frame (`sub_82955F60` → `sub_8297CE78` and the functions it calls).
+- The faulting pointers are garbage: **small integers used as pointers** (`0x64`, `0xF01`, …)
+  or **pointers into the title's read-only data** (entry addresses `0x832FFF40` and `0x832FFEC0`,
+  the same values in three crashes). They come from an object's **child table** that still holds
+  entries for objects that have been freed and whose memory was reused.
+- The game also releases an object that three other objects still reference (seen in the log
+  90 seconds before one of the crashes). The physics then runs on reused memory, which explains
+  both the launched cars and the crash that follows.
+- **Mitigation:** every load from such a child table is now checked (8 sites in 7 functions).
+  A child that is no longer a live object is replaced by the instance itself, which is what the
+  title does for an instance without children. Before this, only one of the eight loads was
+  checked, and only for readability.
+- **Not fixed:** who frees the object too early. The guards log enough to follow this up.
+
+## The crashes
+
+| Date | Build | Thread | Crash site | Real fault (guest) |
+|---|---|---|---|---|
+| 12-07 23:47 | 0.5.9.3 | main | `sub_8297CE78+4068` | read `0x64` |
+| 12-08 00:01 | 0.5.9.3 | main | `sub_8297CE78+3080` | read `0xF01` |
+| 12-08 00:10 | 0.5.9.3 | main | `sub_8297CE78+3080` | read `0x1BE` |
+| 12-10 00:32 | 0.5.9.3 | main | `sub_8297CE78+3080` | read `0xCE6` |
+| 12-10 00:43 | 0.5.9.3 | main | `sub_8297CE78+3080` | read `0x1281` |
+| 12-10 19:12 | 0.5.9.3 | worker | `sub_8296DB98` ← `sub_829C06A0` | read `0x4A0` |
+| 12-10 19:21 | 0.5.9.3 | main | `sub_8297AF90` ← `sub_8297CE78` | read `0x239` |
+| 12-10 22:28 | 0.5.9.3 | main | `sub_8296B0E8` ← `sub_8296E638` ← `sub_8297CE78` | write `0x832FFFD0` (read-only) |
+| 12-11 00:24 | 0.5.9.3 | main | `sub_829CB030` ← `sub_829CBA90` | write `0x820A631C` (read-only) |
+| 12-11 00:39 | 0.5.9.3 | main | `sub_8296B0E8` ← `sub_8296E638` ← `sub_8297CE78` | write `0x832FFF50` (read-only) |
+| 12-11 19:31 | 0.5.9.3, safe mode | main | `sub_8296B0E8` ← `sub_8296E638` ← `sub_8297CE78` | – |
+| 12-12 14:20 | preview `8b66209` (strict FP) | main | `sub_8296B0E8` ← `sub_8296E638` ← `sub_8297CE78` | write `0x832FFF50` (read-only) |
+| 12-12 16:33 | preview `5cabb51` | main | `sub_8297CE78`, `gta4_recomp.78.cpp:3781` | read `0xE97` |
+
+Offsets in the official 0.5.9.3 APK do not map onto local builds: it was built with a PGO
+profile that is not in the repository, so code inside functions is laid out differently. The
+last crash came from a local build whose unstripped library was available, so it could be mapped
+to a source line exactly.
+
+## Method
+
+### 1. The real fault behind the SIGABRT
+
+A guest crash reaches the crash report as `SIGABRT` with the abort message
+`exiting due to SIG_DFL handler for signal 11, ucontext 0x…`: the runtime's signal handler
+re-raises the SIGSEGV, ART's sigchain aborts, and the tombstone's registers describe the abort.
+The original signal frame is still on the thread's signal stack, and debuggerd dumps 256 bytes
+around every register that points into memory. One of those dumps starts at the named ucontext,
+which holds the fault address and x0-x8 of the faulting instruction.
+
+[`os/android/scripts/tombstone_fault.py`](../../os/android/scripts/tombstone_fault.py) reads
+this out of `crash_reports/crash-DATE.tombstone.pb`:
+
+```bash
+python3 os/android/scripts/tombstone_fault.py crash-20261212-163312.tombstone.pb
+```
+
+Guest memory is mapped at host `0x100000000`, so host `0x100000E97` is guest address `0xE97`.
+
+### 2. From the native address to the PowerPC instruction
+
+For a build whose unstripped `libmain.so` is at hand (any local build:
+`out/build/android-arm64/glue/gta4-recomp/libmain.so`, and CI builds since the symbols artifact
+was added, see [BUILDING.md](BUILDING.md#github-actions)), with matching build IDs:
+
+```bash
+llvm-symbolizer --obj=libmain.so --inlining --functions=linkage 0x7013cc
+```
+
+This gives a line in `glue/rexglue-sdk-main/gta4-recomp/generated/gta4_recomp.N.cpp`. Every
+recompiled statement is preceded by the PowerPC instruction it came from as a comment, for
+example `// lwz r28,108(r27)`.
+
+### 3. Reading the guest code
+
+The generated code keeps the guest's structure (labels such as `loc_8297D26C`, guest registers),
+so loops and data layouts can be followed directly in the C++ files.
+
+## Findings
+
+### The child table
+
+The physics update walks, for each entity, a table of child objects at `instance+648+i*4`
+(`instance` is the entity's embedded instance at `entity+48`; the entry count is at
+`instance+124`). An inlined getter returns the instance itself when it has no children, and
+`table[i]` otherwise. Each child has the instance's layout: it is written at `+52`, `+56`,
+`+100` and `+108`, and `sub_8296E638` (called only from this loop) processes up to six 176-byte
+vector entries from `+128`, with their count at `+1184`.
+
+Seven functions load children through this getter: both loops of `sub_8297CE78` (one for each
+object of a colliding pair), `sub_8297AF90`, `sub_8297B1B8`, `sub_8297B798`, `sub_82998860`,
+`sub_829C06A0` and `sub_829CB3B8`. The crash sites above sit in or right after these loads.
+
+The 2026-10 guard (`GTA4_StaleChildGuard`) covered **one** of these eight loads, and only checked
+that the child's words at `+100` were readable. Pointers into the title's read-only data passed
+that check. The crash of 12-12 16:33 came from the second loop of `sub_8297CE78`
+(`lwz r28,108(r27)` with `r27 = 0xE2B`), which had no check at all.
+
+### Garbage of a specific shape
+
+- In `sub_8296B0E8` the entry address (`child+128+i*176`) was `0x832FFF40` or `0x832FFEC0` in
+  the three crashes whose tombstones were decoded: the same values each time, in the title's
+  read-only data, and `0x80` apart. A child pointer that lands there is most likely an object
+  header (a vtable pointer) read as an object pointer after the child's memory was reused by
+  another object.
+- The small integers are other fields of reused memory.
+- A comment in the 2026-10 guard already noted "a collision left small integers in the child
+  table" (`child=00000B32`, `00000002`).
+
+### An object freed while referenced
+
+In the log of the 12-12 14:20 crash, 90 seconds before the crash, the matrix-copy guard in
+`sub_8296E480` fired for three different owners (`DC7973A0`, `DC790D40`, `DC792F60`) that all
+pointed to the same object `DC2A7C60`, whose pointer chain no longer led to mapped memory. The
+address is in the physical-memory range (`0xC0000000`-`0xDFFFFFFF`), which GTA IV uses among
+other things for streamed resources (models, fragments, collision bounds). So the object, or
+something it points to, was released while three instances still referenced it.
+
+The data so far fits **a lifetime problem with streamed physics data**: a resource is released
+while vehicle or ragdoll instances still reference it, the physics runs on reused memory (the
+launch), and a garbage pointer ends it (the crash). The safe-mode crash came right after a
+burst of streaming reads (723 reads/s against a median of 63 in that session), but bursts of up
+to 1000 reads/s earlier in the same session passed without a crash, so this is no more than a
+hint. Why the problem shows on Android and not on the console is not known yet. The 2026-10
+notes say that changes in thread timing made it more or less frequent.
+
+## Ruled out
+
+| Suspect | How it was tested | Result |
+|---|---|---|
+| The port's speed shortcuts and gameplay tweaks (frame-wait sleep, streaming changes, guest spinlock spins, renderer shortcuts, …) | Launcher **safe mode** (59 values reset; confirmed in the log) | Crash after 30 min, same site; the player found it more stable (fewer launches) |
+| Float math moved across the flush-to-zero switches (Android built without `-ffp-model=strict`, unlike desktop) | Preview `8b66209` with `-ffp-model=strict` for the game code | Car launched, immediate crash; slightly slower. Strict FP is off again (`LIBERTY_ANDROID_STRICT_FP`) |
+| The renderer writing into guest memory late (resolves, queries) | Code review of `gta4_native` | It writes only the completed-frame counter and synchronous texture locks |
+| The XMA decoder writing into released buffers | Code review | Release and decode run under the same lock; released contexts are disabled |
+| ABA in emulated `lwarx`/`stwcx.` (value-compare CAS) | Scan of all generated code | 48 `lwarx` sites, all simple counters, no lock-free pops |
+| Kernel `InterlockedPushEntrySList`/`Pop` | Code review | Push increments the sequence; ABA-safe |
+| `RtlEnterCriticalSection` and friends | Code review | Same as Xenia's implementation |
+
+## Changes
+
+| Commit | Change |
+|---|---|
+| `5cabb51` | `GTA4_StaleChildGuard` requires a live child: 16-byte aligned, writable through `+1187` (guest page protection), and an entry count of 0..6. Guard logs say why a child or a matrix-copy chain was rejected. |
+| `3bc829c` | All eight child-table loads are guarded (`CHILD_SITES` in [`tools/apply_generated_patches.py`](../../glue/rexglue-sdk-main/gta4-recomp/tools/apply_generated_patches.py)). |
+
+The guards are on by default and can be turned off with `--gta4_stale_object_guard=false`.
+When one fires, logcat (and the debug log) gets a line in one of these formats (`reason` is
+`misaligned`, `read-only`, `unmapped` or `entry-count`; `failed` names the link of the
+pointer chain that did not lead to mapped memory):
+
+```
+stale-object-guard: #<n> child-table child=<address> reason=<reason> word0=<first word> entries=<count>
+stale-object-guard: #<n> sub_8296E480 owner=<address> object=<address> link=<address> failed=<link> out=<address>
+```
+
+## Open questions and next steps
+
+1. **Who frees the object?** The guard lines record the stale pointer, its first word and which
+   check failed. Collected over several sessions, they should show which kind of object is
+   freed (the first word of a live object is its vtable) and when. That may lead to the code
+   that releases it.
+2. **Streaming:** check whether the freed objects belong to streamed resources (vehicle fragments,
+   ragdoll bounds) and whether their release coincides with streaming bursts.
+3. **Reproduction:** a reliable way to trigger the launch (a particular place or kind of
+   collision) would make the next steps much faster.
+
+Test builds for this work are described in [PREVIEW.md](PREVIEW.md).

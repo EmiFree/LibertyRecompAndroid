@@ -52,7 +52,7 @@ jobs:
       - name: Host tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q ninja-build ccache
+          sudo apt-get install -y -q ninja-build ccache zstd
           pip install 'cmake>=3.31,<4'
           cmake --version
           chmod +x .github/ci-step.sh
@@ -101,5 +101,20 @@ jobs:
         with:
           name: LibertyPreview-${{ github.sha }}
           path: dist/*.apk
+          retention-days: 30
+          compression-level: 0
+
+      # The unstripped libmain.so of this build, for symbolizing crash reports
+      # (llvm-symbolizer --obj=libmain.so <address>; build IDs must match).
+      - name: Symbols
+        run: |
+          zstd -q -T0 -10 out/build/android-arm64/glue/gta4-recomp/libmain.so \
+            -o "dist/libmain-${GITHUB_SHA::7}.so.zst"
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libmain-symbols-${{ github.sha }}
+          path: dist/*.so.zst
           retention-days: 30
           compression-level: 0

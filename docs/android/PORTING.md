@@ -233,11 +233,18 @@ because benchmarking was done at night, when shadows are not visible.
   memory. It uses a per-thread page cache keyed on the heap's access epoch, so the check is cheap.
   If the chain is broken, the guard takes the game's own "no object" path (an identity matrix)
   instead of crashing (`gta4_stale_object_guard`).
+- **Stale children in the physics child tables** (December 2026, this fork). The physics update
+  reads child objects from a per-instance table in eight places in seven functions. A child that
+  was freed and whose memory was reused gave garbage pointers; those crashes come shortly after
+  cars or ragdolls are launched into the air. Every one of those loads is now checked: a
+  child must be aligned, writable and hold a sane entry count, otherwise the instance itself is
+  used, as the game does for an instance without children. The investigation, what was ruled
+  out and what is still open are in [CRASH_INVESTIGATION.md](CRASH_INVESTIGATION.md).
 - **The 30 FPS guard** (`gta4_fps_guard`, off by default) can halve the environment reflection
   rate while frames miss 30 FPS. An earlier version also cut shadows and could get stuck, which
   turned the player's shadow into a dot.
-- **The frame-wait hook** (`gta4_frame_wait_sleep`, off by default) replaces the game's busy-wait
-  on completed frames with a short sleep.
+- **The frame-wait hook** (`gta4_frame_wait_sleep`, on by default since 0.5.9.2) replaces the
+  game's busy-wait on completed frames with a short sleep.
 
 ## 6. Version history
 
