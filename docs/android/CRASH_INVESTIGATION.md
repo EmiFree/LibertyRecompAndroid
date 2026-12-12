@@ -43,6 +43,7 @@ Test device: Retroid Pocket Flip 2 (Snapdragon 865 / Adreno 650, Android 13, bun
 | 12-11 19:31 | 0.5.9.3, safe mode | main | `sub_8296B0E8` ← `sub_8296E638` ← `sub_8297CE78` | – |
 | 12-12 14:20 | preview `8b66209` (strict FP) | main | `sub_8296B0E8` ← `sub_8296E638` ← `sub_8297CE78` | write `0x832FFF50` (read-only) |
 | 12-12 16:33 | preview `5cabb51` | main | `sub_8297CE78`, `gta4_recomp.78.cpp:3781` | read `0xE97` |
+| 12-12 22:13 | preview `3bc829c` (all child loads guarded) | worker | `sub_8296DB98` ← `sub_82952FD8` ← `sub_829C06A0` | write `0x4A0` |
 
 Offsets in the official 0.5.9.3 APK do not map onto local builds: it was built with a PGO
 profile that is not in the repository, so code inside functions is laid out differently. The
@@ -119,6 +120,26 @@ that check. The crash of 12-12 16:33 came from the second loop of `sub_8297CE78`
 - A comment in the 2026-10 guard already noted "a collision left small integers in the child
   table" (`child=00000B32`, `00000002`).
 
+### The pool the entities come from
+
+The crash of 12-12 22:13 happened with all eight child-table loads guarded, on a worker thread,
+at the same place and the same address as the one of 12-10 19:12. Symbolized against the build:
+
+- `sub_82952FD8(pool, flag)` is the **allocator**: under the pool's critical section
+  (`pool+12`) it pops an entity pointer from the pool's free stack (`pool+4` array, `pool+8`
+  count) and initializes the entity's instance (`entity+48`) with `sub_8296DB98`. The popped
+  pointer was `0x420`, so the initialization wrote to `0x450+80` and faulted at guest `0x4A0`.
+- `sub_8296DA90(pool, entity)` is the **release**: under the same lock it pushes the entity back
+  when its instance has no children, and otherwise pushes the entity of every child
+  (`child - 48`) and zeroes the child count. It checks neither what it pushes nor whether the
+  entity is already on the free stack.
+
+So the free stack itself had been fed garbage: a child table entry of `~0x450` was released as
+entity `0x420`. And an entity given back twice would be handed out twice, to two owners that then
+overwrite each other's instance. That is what the stale child tables look like from the outside,
+and it would explain the launches as well. The pool is global; all six allocation sites and
+eight release sites go through these two functions.
+
 ### An object freed while referenced
 
 In the log of the 12-12 14:20 crash, 90 seconds before the crash, the matrix-copy guard in
@@ -154,6 +175,7 @@ notes say that changes in thread timing made it more or less frequent.
 |---|---|
 | `5cabb51` | `GTA4_StaleChildGuard` requires a live child: 16-byte aligned, writable through `+1187` (guest page protection), and an entry count of 0..6. Guard logs say why a child or a matrix-copy chain was rejected. |
 | `3bc829c` | All eight child-table loads are guarded (`CHILD_SITES` in [`tools/apply_generated_patches.py`](../../glue/rexglue-sdk-main/gta4-recomp/tools/apply_generated_patches.py)). |
+| `5529270` | The pool's release (`sub_8296DA90`) and allocation (`sub_82952FD8`) are wrapped. Under the pool's own recursive lock, a release skips entities that are not live, are already on the free stack or are listed twice; an allocation drops a top entry that is not a live entity. Each skip is logged with the guest caller. |
 
 The guards are on by default and can be turned off with `--gta4_stale_object_guard=false`.
 When one fires, logcat (and the debug log) gets a line in one of these formats (`reason` is
@@ -163,12 +185,19 @@ pointer chain that did not lead to mapped memory):
 ```
 stale-object-guard: #<n> child-table child=<address> reason=<reason> word0=<first word> entries=<count>
 stale-object-guard: #<n> sub_8296E480 owner=<address> object=<address> link=<address> failed=<link> out=<address>
+stale-object-guard: #<n> pool-release pool=<address> entity=<address> reason=<reason> caller=<guest address>
+stale-object-guard: #<n> pool-allocate pool=<address> entity=<address> reason=dead-entity caller=<guest address>
 ```
+
+For the pool, `reason` is `dead-entity`, `already-free` (a double release), `dead-child`,
+`duplicate-child` or `child-count`; `caller` is the guest return address, i.e. the code that gave
+the entity back.
 
 ## Open questions and next steps
 
-1. **Who frees the object?** The guard lines record the stale pointer, its first word and which
-   check failed. Collected over several sessions, they should show which kind of object is
+1. **Who frees the object?** A `pool-release ... reason=already-free` line names the guest code
+   (`caller`) that gives an entity back a second time; that is the first place to read. The other
+   guard lines record the stale pointer, its first word and which check failed. Collected over several sessions, they should show which kind of object is
    freed (the first word of a live object is its vtable) and when. That may lead to the code
    that releases it.
 2. **Streaming:** check whether the freed objects belong to streamed resources (vehicle fragments,

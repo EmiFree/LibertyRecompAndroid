@@ -3,7 +3,8 @@
 ## What is in this build
 
 - **Crash guards in the physics code.** On 0.5.9.3 the game crashes every 6 to 30 minutes, usually right after a car or a character's ragdoll is launched into the air. The crashes come from stale objects in the physics code's child tables. All eight loads from those tables are now checked (only one was before); a stale child is replaced by the instance itself, as the game does for an instance without children.
-- **More detailed guard logging**, to find out which object is freed too early.
+- **Entity pool protection.** The pool these physics objects come from no longer takes back an object twice or takes back a dead one, and never hands out a dead one. A double release would give one object to two owners.
+- **More detailed guard logging**, including the code that releases an object twice, to find the root cause.
 - Otherwise the same as 0.5.9.3 (Turnip R6, same defaults).
 
 ## Known issues
