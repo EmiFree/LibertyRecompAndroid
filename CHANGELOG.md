@@ -28,7 +28,8 @@ app still reports 0.5.9.3; test builds add `-preview+<commit>` ([PREVIEW.md](doc
 - **Preview build type:** "Liberty Preview" (`com.libertyrecomp.preview`) installs next to the
   regular app, signed with a shared preview key, with the commit time as version code, so test
   builds update each other without losing the installed game. `cfbd8a9`, `b7523dd`.
-- **Pre-releases:** a `preview-<commit>` tag publishes that build's APK and symbols as a GitHub
+- **Pre-releases:** running the workflow by hand with *Publish this build as a pre-release* (or
+  pushing a `preview-<commit>` tag) publishes that build's APK and symbols as a GitHub
   pre-release ([BUILDING.md](docs/android/BUILDING.md#github-actions)).
 - The missing `tools/check_hack_registry.py` no longer stops `build_native.sh`. `cfbd8a9`.
 

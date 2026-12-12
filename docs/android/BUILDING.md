@@ -99,15 +99,13 @@ push (documentation-only changes excepted) and on demand:
    (the unstripped `libmain.so`, zstd-compressed, for symbolizing crash reports; see
    [CRASH_INVESTIGATION.md](CRASH_INVESTIGATION.md#2-from-the-native-address-to-the-powerpc-instruction)).
 
-**Pre-releases:** pushing a tag named `preview-<commit>` runs the same build and then publishes
-the APK and the symbols as a GitHub pre-release, with
-[`.github/preview-release-notes.md`](../../.github/preview-release-notes.md) as its text (update
-it before tagging; `@SHORT_SHA@`, `@VERSION_CODE@`, `@SHA256@` and the other placeholders are
-filled in by the workflow):
-
-```bash
-git tag preview-$(git rev-parse --short HEAD) && git push origin preview-$(git rev-parse --short HEAD)
-```
+**Pre-releases:** on the repository's **Actions** tab, open **Android APK (preview)**, press
+**Run workflow**, pick the branch and tick **Publish this build as a pre-release**. The run builds
+as usual and then publishes the APK and the symbols as a GitHub pre-release with the tag
+`preview-<commit>`. Pushing such a tag does the same. The release text is
+[`.github/preview-release-notes.md`](../../.github/preview-release-notes.md): update it before
+publishing; `@SHORT_SHA@`, `@VERSION_CODE@`, `@SHA256@` and the other placeholders are filled in
+by the workflow.
 
 A first build takes about 25 minutes; ccache and the ThinLTO cache are kept between runs. When a
 step fails, [`.github/ci-step.sh`](../../.github/ci-step.sh) also turns its error lines and the

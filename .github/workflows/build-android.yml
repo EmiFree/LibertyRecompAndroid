@@ -2,12 +2,18 @@ name: Android APK (preview)
 
 # Builds "Liberty Preview" (com.libertyrecomp.preview): the release build as a
 # separate app that installs next to the regular one. The APK and the
-# unstripped libmain.so are attached to the run as artifacts. Pushing a tag
-# named preview-<commit> also publishes them as a GitHub pre-release, with
+# unstripped libmain.so are attached to the run as artifacts. Running the
+# workflow by hand with "Publish as a pre-release" ticked (or pushing a tag
+# named preview-<commit>) also publishes them as a GitHub pre-release, with
 # .github/preview-release-notes.md as its text.
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish this build as a pre-release (tag preview-<commit>)'
+        type: boolean
+        default: false
   push:
     branches: ['**']
     tags: ['preview-*']
@@ -123,7 +129,7 @@ jobs:
           compression-level: 0
 
   release:
-    if: startsWith(github.ref, 'refs/tags/preview-')
+    if: startsWith(github.ref, 'refs/tags/preview-') || (github.event_name == 'workflow_dispatch' && inputs.publish)
     needs: apk
     runs-on: ubuntu-24.04
     permissions:
@@ -145,8 +151,15 @@ jobs:
           base=$(sed -n 's/.*versionName *= *"\(.*\)".*/\1/p' os/android/app/build.gradle.kts | head -1)
           code=$(( ($(git log -1 --format=%ct) - 1700000000) / 60 ))
           sed -e "s|@SHORT_SHA@|${short}|g" -e "s|@REPOSITORY@|${GITHUB_REPOSITORY}|g" \
-              -e "s|@TAG@|${GITHUB_REF_NAME}|g" -e "s|@VERSION_NAME@|${base}-preview+${short}|g" \
+              -e "s|@VERSION_NAME@|${base}-preview+${short}|g" \
               -e "s|@VERSION_CODE@|${code}|g" -e "s|@SHA256@|$(sha256sum "$apk" | cut -d' ' -f1)|g" \
               .github/preview-release-notes.md > notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* --prerelease --verify-tag \
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="preview-${short}"
+          fi
+          sed -i "s|@TAG@|${tag}|g" notes.md
+          # A hand-run publish creates the tag at this commit; a tag push has it already.
+          gh release create "$tag" dist/* --prerelease --target "$GITHUB_SHA" \
             --title "Liberty Preview ${short} (test build)" --notes-file notes.md
