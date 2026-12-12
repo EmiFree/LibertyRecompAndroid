@@ -18,7 +18,9 @@
 
 REXCVAR_DEFINE_BOOL(gta4_stale_object_guard, true, "GTA IV/Stability",
                     "Treat an object whose pointers lead to unmapped memory as absent in "
-                    "sub_8296E480, sub_8296E310, sub_8297CE78 and sub_82477E30 instead of crashing");
+                    "sub_8296E480, sub_8296E310 and sub_82477E30, and a stale child in an "
+                    "instance's child table as the instance itself (sub_8297CE78 and six "
+                    "other readers), instead of crashing");
 
 namespace {
 
@@ -141,10 +143,13 @@ static bool GuardedMatrixCopy(PPCContext& ctx, uint8_t* base, uint32_t object_of
 
 // sub_8297CE78 walks an object's child table (object+48+648+i*4) and reads the
 // child's words at +100 and +108 straight away: the same freed-object race, a
-// crash with the game standing still (2026-10-09). The edit that
-// tools/apply_generated_patches.py makes in the generated code asks here and,
-// for a child that is no longer a live object, takes the title's empty-table
-// path (the entity's own instance at +48 instead of the child).
+// crash with the game standing still (2026-10-09). The edits that
+// tools/apply_generated_patches.py makes in the generated code ask here after
+// every load from such a table (CHILD_SITES there: both loops of sub_8297CE78,
+// sub_8297AF90, sub_8297B1B8, sub_8297B798, sub_82998860, sub_829C06A0 and
+// sub_829CB3B8, which hold most of the crash sites seen) and, for a child that
+// is no longer a live object, use the instance itself, as the title's getter
+// does for an instance without children.
 //
 // A child has the layout of that instance: it writes +52, +56, +100 and +108,
 // and sub_8296E638 (its only caller is this loop) runs entry_count at +1184
@@ -177,7 +182,7 @@ extern "C" bool GTA4_StaleChildGuard(uint32_t child) {
   if (count <= 32 || !(count % 1024)) {
     const uint32_t word0 = Readable(child, 4) ? LoadU32(child) : 0;
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                        "stale-object-guard: #%llu sub_8297CE78 child=%08X reason=%s word0=%08X "
+                        "stale-object-guard: #%llu child-table child=%08X reason=%s word0=%08X "
                         "entries=%d",
                         static_cast<unsigned long long>(count), child, reason, word0, entries);
   }

@@ -3757,6 +3757,11 @@ loc_8297D224:
 	ctx.r10.u64 = __builtin_rotateleft64(ctx.r10.u32 | (ctx.r10.u64 << 32), 2) & 0xFFFFFFFC;
 	// lwzx r27,r10,r11
 	r27.u64 = REX_LOAD_U32(ctx.r10.u32 + ctx.r11.u32);
+#if defined(__ANDROID__)
+	// Hand edit (tools/apply_generated_patches.py): a stale child is replaced
+	// by the instance itself, as the title's getter returns without children.
+	if (!GTA4_StaleChildGuard(r27.u32)) r27.u64 = ctx.r11.u64;
+#endif
 	// b 0x8297d26c
 	goto loc_8297D26C;
 loc_8297D25C:

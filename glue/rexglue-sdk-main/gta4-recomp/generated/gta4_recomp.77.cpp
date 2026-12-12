@@ -1,4 +1,7 @@
 #include "gta4_init.h"
+#if defined(__ANDROID__)
+extern "C" bool GTA4_StaleChildGuard(uint32_t child);
+#endif
 
 DEFINE_REX_FUNC(sub_82967240) {
 	REX_FUNC_PROLOGUE();
@@ -51549,6 +51552,11 @@ loc_8297B040:
 	ctx.r10.u64 = __builtin_rotateleft64(ctx.r10.u32 | (ctx.r10.u64 << 32), 2) & 0xFFFFFFFC;
 	// lwzx r30,r10,r11
 	r30.u64 = REX_LOAD_U32(ctx.r10.u32 + ctx.r11.u32);
+#if defined(__ANDROID__)
+	// Hand edit (tools/apply_generated_patches.py): a stale child is replaced
+	// by the instance itself, as the title's getter returns without children.
+	if (!GTA4_StaleChildGuard(r30.u32)) r30.u64 = ctx.r11.u64;
+#endif
 	// b 0x8297b088
 	goto loc_8297B088;
 loc_8297B078:
@@ -51868,6 +51876,11 @@ loc_8297B26C:
 	ctx.r10.u64 = __builtin_rotateleft64(ctx.r10.u32 | (ctx.r10.u64 << 32), 2) & 0xFFFFFFFC;
 	// lwzx r31,r10,r11
 	r31.u64 = REX_LOAD_U32(ctx.r10.u32 + ctx.r11.u32);
+#if defined(__ANDROID__)
+	// Hand edit (tools/apply_generated_patches.py): a stale child is replaced
+	// by the instance itself, as the title's getter returns without children.
+	if (!GTA4_StaleChildGuard(r31.u32)) r31.u64 = ctx.r11.u64;
+#endif
 	// b 0x8297b2b4
 	goto loc_8297B2B4;
 loc_8297B2A4:
@@ -52873,7 +52886,17 @@ loc_8297B8E4:
 	// rlwinm r11,r11,2,0,29
 	ctx.r11.u64 = __builtin_rotateleft64(ctx.r11.u32 | (ctx.r11.u64 << 32), 2) & 0xFFFFFFFC;
 	// lwzx r3,r11,r3
+#if defined(__ANDROID__)
+	{
+	const uint64_t stale_child_instance = ctx.r3.u64;
 	ctx.r3.u64 = REX_LOAD_U32(ctx.r11.u32 + ctx.r3.u32);
+	// Hand edit (tools/apply_generated_patches.py): a stale child is replaced
+	// by the instance itself, as the title's getter returns without children.
+	if (!GTA4_StaleChildGuard(ctx.r3.u32)) ctx.r3.u64 = stale_child_instance;
+	}
+#else
+	ctx.r3.u64 = REX_LOAD_U32(ctx.r11.u32 + ctx.r3.u32);
+#endif
 loc_8297B918:
 	// cmplwi cr6,r31,0
 	cr6.compare<uint32_t>(r31.u32, 0, xer);

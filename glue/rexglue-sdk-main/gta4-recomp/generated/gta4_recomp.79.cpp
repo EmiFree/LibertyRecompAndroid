@@ -1,4 +1,7 @@
 #include "gta4_init.h"
+#if defined(__ANDROID__)
+extern "C" bool GTA4_StaleChildGuard(uint32_t child);
+#endif
 
 DEFINE_REX_FUNC(sub_82990B68) {
 	REX_FUNC_PROLOGUE();
@@ -21218,6 +21221,11 @@ loc_829989D0:
 	ctx.r11.u64 = __builtin_rotateleft64(ctx.r11.u32 | (ctx.r11.u64 << 32), 2) & 0xFFFFFFFC;
 	// lwzx r26,r11,r22
 	r26.u64 = REX_LOAD_U32(ctx.r11.u32 + r22.u32);
+#if defined(__ANDROID__)
+	// Hand edit (tools/apply_generated_patches.py): a stale child is replaced
+	// by the instance itself, as the title's getter returns without children.
+	if (!GTA4_StaleChildGuard(r26.u32)) r26.u64 = r22.u64;
+#endif
 	// cmplwi cr6,r26,0
 	cr6.compare<uint32_t>(r26.u32, 0, xer);
 	// beq cr6,0x829990e4
