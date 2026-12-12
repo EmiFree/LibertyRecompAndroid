@@ -91,6 +91,12 @@ uint32_t LoadU32(uint32_t address) {
   return REX_LOAD_U32(address);
 }
 
+void StoreU32(uint32_t address, uint32_t value) {
+  auto* runtime = rex::Runtime::instance();
+  uint8_t* base = runtime->memory()->virtual_membase();
+  REX_STORE_U32(address, value);
+}
+
 }  // namespace
 
 // Both copy routines share one layout: owner+object_offset -> object (matrix
@@ -166,18 +172,21 @@ constexpr uint32_t kChildEntryCountOffset = 1184;
 constexpr int32_t kChildMaxEntries = 6;
 }  // namespace
 
+// The reason a child is not a live object, or nullptr; *entries gets its entry
+// count when it was readable.
+static const char* ChildProblem(uint32_t child, int32_t* entries) {
+  if (child & 0xF) return "misaligned";
+  if (!Writable(child, kChildBytes)) return Readable(child, 4) ? "read-only" : "unmapped";
+  const int32_t count = int32_t(LoadU32(child + kChildEntryCountOffset));
+  if (entries) *entries = count;
+  if (count < 0 || count > kChildMaxEntries) return "entry-count";
+  return nullptr;
+}
+
 extern "C" bool GTA4_StaleChildGuard(uint32_t child) {
   if (!REXCVAR_GET(gta4_stale_object_guard)) return true;
-  const char* reason = nullptr;
   int32_t entries = 0;
-  if (child & 0xF) {
-    reason = "misaligned";
-  } else if (!Writable(child, kChildBytes)) {
-    reason = Readable(child, 4) ? "read-only" : "unmapped";
-  } else {
-    entries = int32_t(LoadU32(child + kChildEntryCountOffset));
-    if (entries < 0 || entries > kChildMaxEntries) reason = "entry-count";
-  }
+  const char* reason = ChildProblem(child, &entries);
   if (!reason) return true;
   const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
   if (count <= 32 || !(count % 1024)) {
@@ -217,4 +226,184 @@ extern "C" void sub_82477E30(PPCContext& ctx, uint8_t* base) {
                         "stale-object-guard: #%llu sub_82477E30 child=%08X",
                         static_cast<unsigned long long>(count), child);
   }
+}
+
+// --- The pool these instances come from --------------------------------------
+// sub_82952FD8(pool r3, flag r4) takes an entity from the pool's free stack
+// (pool+4: array of entity pointers, pool+8: their count, pool+12: a critical
+// section) and initializes its instance at entity+48 (sub_8296DB98).
+// sub_8296DA90(pool r3, entity r4) gives entities back under the same lock:
+// the entity itself when its instance has no children (instance+124 == 0),
+// otherwise the entity of every child (child - 48), and then zeroes the child
+// count. Neither checks what it pushes or pops. On 2026-12-12 a child table
+// held a small integer; its release pushed 0x420 onto the free stack, the next
+// allocation (sub_829C06A0 on a worker thread) initialized 0x450 and crashed
+// writing guest 0x4A0. An entity given back twice is worse: the pool then hands
+// the same memory to two owners, which is what the stale child tables look
+// like from the outside.
+//
+// Under the pool's own lock (recursive, so the original takes it again inside),
+// a release now skips entities that are not live, are already on the free
+// stack or appear twice, and an allocation drops a top entry that is not a live
+// entity. Every skip is logged with the guest caller (lr) for finding the code
+// that gives entities back twice.
+namespace {
+
+constexpr uint32_t kEntityInstanceOffset = 48;
+constexpr uint32_t kPoolArrayOffset = 4;
+constexpr uint32_t kPoolCountOffset = 8;
+constexpr uint32_t kPoolLockOffset = 12;
+constexpr uint32_t kInstanceChildCountOffset = 124;
+constexpr uint32_t kInstanceChildTableOffset = 648;
+// The child table ends where the entry count at +1184 begins.
+constexpr int32_t kInstanceMaxChildren =
+    int32_t(kChildEntryCountOffset - kInstanceChildTableOffset) / 4;
+constexpr int32_t kPoolMaxFree = 1 << 16;
+
+// An entity is live when it is aligned and writable through its instance.
+bool EntityLive(uint32_t entity) {
+  return !(entity & 0xF) && Writable(entity, kEntityInstanceOffset + kChildBytes);
+}
+
+// Whether `entity` is on the pool's free stack (called under the pool lock).
+bool OnFreeStack(uint32_t pool, uint32_t entity) {
+  const int32_t count = int32_t(LoadU32(pool + kPoolCountOffset));
+  const uint32_t array = LoadU32(pool + kPoolArrayOffset);
+  if (count <= 0 || count > kPoolMaxFree || !Readable(array, uint32_t(count) * 4)) return false;
+  for (int32_t i = 0; i < count; ++i) {
+    if (LoadU32(array + uint32_t(i) * 4) == entity) return true;
+  }
+  return false;
+}
+
+void LogPool(const char* operation, const char* reason, uint32_t pool, uint32_t entity,
+             uint32_t caller) {
+  const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (count <= 32 || !(count % 1024)) {
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                        "stale-object-guard: #%llu pool-%s pool=%08X entity=%08X reason=%s "
+                        "caller=%08X",
+                        static_cast<unsigned long long>(count), operation, pool, entity, reason,
+                        caller);
+  }
+}
+
+// Holds the pool's critical section, as sub_8285FF50/sub_8285FFA0 do: only
+// when the section is initialized (its first word is non-zero). The kernel
+// calls see the section in r3; r3, r4 and lr are kept for the caller.
+class PoolLock {
+ public:
+  PoolLock(PPCContext& ctx, uint8_t* base, uint32_t pool)
+      : ctx_(ctx), base_(base), section_(pool + kPoolLockOffset) {
+    locked_ = Readable(section_, 4) && LoadU32(section_) != 0;
+    if (locked_) Call(__imp__RtlEnterCriticalSection);
+  }
+  ~PoolLock() {
+    if (locked_) Call(__imp__RtlLeaveCriticalSection);
+  }
+  PoolLock(const PoolLock&) = delete;
+  PoolLock& operator=(const PoolLock&) = delete;
+
+ private:
+  void Call(void (*function)(PPCContext&, uint8_t*)) {
+    const uint64_t r3 = ctx_.r3.u64;
+    const uint64_t r4 = ctx_.r4.u64;
+    const auto lr = ctx_.lr;
+    ctx_.r3.u64 = section_;
+    function(ctx_, base_);
+    ctx_.r3.u64 = r3;
+    ctx_.r4.u64 = r4;
+    ctx_.lr = lr;
+  }
+
+  PPCContext& ctx_;
+  uint8_t* base_;
+  uint32_t section_;
+  bool locked_ = false;
+};
+
+}  // namespace
+
+extern "C" void sub_8296DA90(PPCContext& ctx, uint8_t* base) {
+  const uint32_t pool = ctx.r3.u32;
+  const uint32_t entity = ctx.r4.u32;
+  if (!REXCVAR_GET(gta4_stale_object_guard) || !Readable(pool, kPoolLockOffset + 4)) {
+    __imp__sub_8296DA90(ctx, base);
+    return;
+  }
+  const uint32_t caller = uint32_t(ctx.lr);
+  PoolLock lock(ctx, base, pool);
+  if (!EntityLive(entity)) {
+    LogPool("release", "dead-entity", pool, entity, caller);
+    return;
+  }
+  const uint32_t instance = entity + kEntityInstanceOffset;
+  const int32_t children = int32_t(LoadU32(instance + kInstanceChildCountOffset));
+  if (children == 0) {
+    if (OnFreeStack(pool, entity)) {
+      LogPool("release", "already-free", pool, entity, caller);
+      return;
+    }
+    __imp__sub_8296DA90(ctx, base);
+    return;
+  }
+  if (children < 0 || children > kInstanceMaxChildren) {
+    LogPool("release", "child-count", pool, entity, caller);
+    StoreU32(instance + kInstanceChildCountOffset, 0);
+    return;
+  }
+  // Keep only children whose entities can go back: live, not already free,
+  // not listed twice.
+  int32_t kept = 0;
+  for (int32_t i = 0; i < children; ++i) {
+    const uint32_t child = LoadU32(instance + kInstanceChildTableOffset + uint32_t(i) * 4);
+    const uint32_t child_entity = child - kEntityInstanceOffset;
+    const char* reason = nullptr;
+    if (ChildProblem(child, nullptr) || !EntityLive(child_entity)) {
+      reason = "dead-child";
+    } else if (OnFreeStack(pool, child_entity)) {
+      reason = "already-free";
+    } else {
+      for (int32_t j = 0; j < kept && !reason; ++j) {
+        if (LoadU32(instance + kInstanceChildTableOffset + uint32_t(j) * 4) == child) {
+          reason = "duplicate-child";
+        }
+      }
+    }
+    if (reason) {
+      LogPool("release", reason, pool, child_entity, caller);
+      continue;
+    }
+    StoreU32(instance + kInstanceChildTableOffset + uint32_t(kept) * 4, child);
+    ++kept;
+  }
+  if (kept != children) StoreU32(instance + kInstanceChildCountOffset, uint32_t(kept));
+  // With nothing left the title would give back nothing and zero the count,
+  // as just done; with a count of 0 the original would give back the entity
+  // itself instead, which it never does for an entity that had children.
+  if (kept) __imp__sub_8296DA90(ctx, base);
+}
+
+extern "C" void sub_82952FD8(PPCContext& ctx, uint8_t* base) {
+  const uint32_t pool = ctx.r3.u32;
+  if (!REXCVAR_GET(gta4_stale_object_guard) || !Readable(pool, kPoolLockOffset + 4)) {
+    __imp__sub_82952FD8(ctx, base);
+    return;
+  }
+  const uint32_t caller = uint32_t(ctx.lr);
+  PoolLock lock(ctx, base, pool);
+  for (;;) {
+    const int32_t count = int32_t(LoadU32(pool + kPoolCountOffset));
+    const uint32_t array = LoadU32(pool + kPoolArrayOffset);
+    if (count <= 0 || count > kPoolMaxFree) break;
+    const uint32_t slot = array + uint32_t(count - 1) * 4;
+    if (!Readable(slot, 4)) break;
+    const uint32_t top = LoadU32(slot);
+    if (EntityLive(top)) break;
+    LogPool("allocate", "dead-entity", pool, top, caller);
+    StoreU32(pool + kPoolCountOffset, uint32_t(count - 1));
+  }
+  // The original takes the (recursive) lock again and pops the cleaned stack;
+  // its result in r3 survives the unlock.
+  __imp__sub_82952FD8(ctx, base);
 }
