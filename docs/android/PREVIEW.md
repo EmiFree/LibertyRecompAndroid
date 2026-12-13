@@ -83,6 +83,13 @@ adb pull /sdcard/Android/data/com.libertyrecomp.preview/files/debug_logs ~/Liber
 adb pull /sdcard/Android/data/com.libertyrecomp.preview/files/crash_reports ~/LibertyLogs
 ```
 
+**If the game freezes**, before closing it, run this on the computer and send `freeze.txt`
+(preview builds are debuggable, so this prints the native stack of every thread):
+
+```bash
+adb shell debuggerd -b $(adb shell pidof com.libertyrecomp.preview:game) > freeze.txt
+```
+
 `crash_reports` holds a text report and the raw tombstone (`.tombstone.pb`) for every crash; the
 tombstone is what [`tombstone_fault.py`](../../os/android/scripts/tombstone_fault.py) reads the
 real fault from ([CRASH_INVESTIGATION.md](CRASH_INVESTIGATION.md#method)).

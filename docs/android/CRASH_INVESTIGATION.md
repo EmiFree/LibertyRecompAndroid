@@ -46,6 +46,7 @@ Test device: Retroid Pocket Flip 2 (Snapdragon 865 / Adreno 650, Android 13, bun
 | 12-12 22:13 | preview `3bc829c` (all child loads guarded) | worker | `sub_8296DB98` ← `sub_82952FD8` ← `sub_829C06A0` | write `0x4A0` |
 | 12-12 22:39 | preview `513150b` (pool guarded) | main | `sub_82476E38` ← `sub_82477E30` ← `sub_82477EF0` | read `0x10C` |
 | 12-12 23:16 | preview `513150b` | main | `sub_8296B760` ← `sub_8296BF78` ← `sub_82476E38` ← `sub_82477E30` | read `0x58` |
+| 12-13 14:36 | preview `d40c1f0` (task sync) | main | `sub_8296B760` ← `sub_8296BF78` ← `sub_82476E38` ← `sub_82477E30` | read `0x58` (vtable 0) |
 
 Offsets in the official 0.5.9.3 APK do not map onto local builds: it was built with a PGO
 profile that is not in the repository, so code inside functions is laid out differently. The
@@ -167,6 +168,17 @@ and the POSIX wait-all were read and look correct. The open question is whether 
 or a new round of tasks starts while tasks of the previous round still run, for example because
 an event was still signalled from an earlier round.
 
+### With the collision task sync
+
+With preview `d40c1f0` the player saw **no more launched cars**, but the game **froze twice**
+(no logs of those sessions) and crashed once without a launch. The session that was logged has
+no `collision-task-sync` line, so the sync never found a task still running in it; whether it
+changed anything is not settled yet. In that session a child-table entry `0xE92` stayed in a
+table for minutes (the guard caught it every frame), and the crash came from the entity list
+walk: `sub_82477E30` processes a child's contact points and `sub_82476E38` calls a virtual method
+of an object referenced by a contact, whose vtable read 0, i.e. an object that had been released
+and reset while still referenced. Two of the three crashes in that walk are of this kind.
+
 ### An object freed while referenced
 
 In the log of the 12-12 14:20 crash, 90 seconds before the crash, the matrix-copy guard in
@@ -202,6 +214,7 @@ notes say that changes in thread timing made it more or less frequent.
 |---|---|
 | `5cabb51` | `GTA4_StaleChildGuard` requires a live child: 16-byte aligned, writable through `+1187` (guest page protection), and an entry count of 0..6. Guard logs say why a child or a matrix-copy chain was rejected. |
 | `3bc829c` | All eight child-table loads are guarded (`CHILD_SITES` in [`tools/apply_generated_patches.py`](../../glue/rexglue-sdk-main/gta4-recomp/tools/apply_generated_patches.py)). |
+| `8b4cc3d` | `sub_82477E30` skips a child that fails the child check, or whose contacts to be processed reference a collider or object that is unreadable or has a vtable of 0; the reason and address are logged. Preview builds are debuggable, so a frozen game can be inspected with `adb shell debuggerd -b <pid>`. |
 | `bd374db` | **Measurement and fix attempt:** `android_collision_task_sync.cpp` counts queued collision tasks that have not finished. When the wait for them returns, a new round is queued or the main physics step (`sub_82955F60`) starts while some still run, it logs `collision-task-sync: ... with N collision tasks still running; waited X us` and waits for them (at most 200 ms; if that runs out the count is wrong and the sync turns itself off for the session). `gta4_collision_task_sync`, on. |
 | `5529270` | The pool's release (`sub_8296DA90`) and allocation (`sub_82952FD8`) are wrapped. Under the pool's own recursive lock, a release skips entities that are not live, are already on the free stack or are listed twice; an allocation drops a top entry that is not a live entity. Each skip is logged with the guest caller. |
 

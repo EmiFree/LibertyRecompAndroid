@@ -15,6 +15,8 @@ app still reports 0.5.9.3; test builds add `-preview+<commit>` ([PREVIEW.md](doc
   before. A child that is no longer a live object (misaligned, not writable, or with an
   impossible entry count) is replaced by the instance itself. `3bc829c`, `5cabb51`.
   Full write-up: [CRASH_INVESTIGATION.md](docs/android/CRASH_INVESTIGATION.md).
+- **Entity list walk:** a manifold whose contacts reference a released object (vtable 0) is
+  skipped instead of crashing. Preview builds are debuggable for diagnosing freezes. `8b4cc3d`.
 - **Collision tasks and the main thread:** the main thread waits until the collision tasks have
   really finished before it uses their results, queues new ones or runs its own physics step,
   and logs when they had not (`gta4_collision_task_sync`). Three worker threads were caught
