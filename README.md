@@ -48,31 +48,35 @@ devices are very welcome: [PREVIEW.md](docs/android/PREVIEW.md#reporting-a-test)
 
 ## The original project
 
-The notice below is the original author's, kept as written.
+This Android port was created by [vaduur](https://github.com/vaduur/LibertyRecompAndroid), who put
+it on hiatus in October 2026 and asked for work to continue in forks. This fork does that. The
+original author's notice, word for word:
 
-**DISCLAIMER!**
+<details>
+<summary>Original notice by vaduur</summary>
 
-# !!! THIS PROJECT IS ON HIATUS.
+> **DISCLAIMER!**
+>
+> !!! THIS PROJECT IS ON HIATUS.
+>
+> No updates for now. Got no time for it due to IRL stuff. Thanks for checking this out and for testing! From now on please, stick to forks and/or try to fork it yourself, with Claude it's actually quite easy to make this work better. I kinda achieved what I've wanted from this project -- this runs on my device quite OK (like on X360 that it was released for), so I'm stepping down for now. Thanks and bye!
+>
+> \- vaduur
+>
+> This is pure 100% AI slop. I didn't made this by hand at all, it's all thanks to Claude and I, vaduur, take ZERO credit or responsibility of this port being unstable. It will run shitty, that's a guarantee. All I did is spent couple of sleepless night testing and pointing out the issues. Oh, yeah, and spent some pocket change on Claude sub ofc. Please be aware of it and feel free to fork this repo or use it as a reference in your future ReXGlue to Android ports. Thank you and have a nice day.
+>
+> Issues are closed while the project is on hiatus.
 
-## No updates for now. Got no time for it due to IRL stuff. Thanks for checking this out and for testing! From now on please, stick to forks and/or try to fork it yourself, with Claude it's actually quite easy to make this work better. I kinda achieved what I've wanted from this project -- this runs on my device quite OK (like on X360 that it was released for), so I'm stepping down for now. Thanks and bye!
-
-### - vaduur
-
-This is pure 100% AI slop. I didn't made this by hand at all, it's all thanks to Claude and I, vaduur, take ZERO credit or responsibility of this port being unstable. It will run shitty, that's a guarantee. All I did is spent couple of sleepless night testing and pointing out the issues. Oh, yeah, and spent some pocket change on Claude sub ofc. Please be aware of it and feel free to fork this repo or use it as a reference in your future ReXGlue to Android ports. Thank you and have a nice day.
-
-Issues are closed while the project is on hiatus.
-
+</details>
 
 > [!CAUTION]
 > This is an experimental, unofficial port of a project that is itself in early development.
-> Expect crashes and rough edges. It has been developed and tested on **one device**, a
-> Retroid Pocket 5 (Snapdragon 865 / Adreno 650).
+> Expect crashes and rough edges. It was developed on a Retroid Pocket 5 and this fork is tested on a
+> Retroid Pocket Flip 2 (both Snapdragon 865 / Adreno 650).
 
 > [!NOTE]
-> New features land in **[pre-releases](https://github.com/vaduur/LibertyRecompAndroid/releases)**
-> first, while they are being tested. The release marked *Latest* is the stable one. Pre-releases
-> are listed above it and marked *Pre-release*. Feedback on them is welcome in
-> [Issues](https://github.com/vaduur/LibertyRecompAndroid/issues).
+> Releases of this fork are on this repository's **[Releases](../../releases)** page; test builds
+> are marked *Pre-release*. Feedback is welcome in this repository's [Issues](../../issues).
 
 **This project does not include any game assets.** You need your own legally obtained copy of the
 Xbox 360 game and its title update. Nothing here helps you get them.
@@ -139,7 +143,7 @@ may not be fixed.
 started on an Adreno 840 (Samsung, Android 17). The bundled Turnip build does not support Adreno
 8xx, so import a Turnip build for it on the launcher (**Import driver (.zip)**), such as the Gen8
 Turnip builds made for emulators. This is how it was tested. Expect rough edges, and please report
-how it runs in [Issues](https://github.com/vaduur/LibertyRecompAndroid/issues). Low-end Adreno
+how it runs in this repository's [Issues](../../issues). Low-end Adreno
 6xx parts (610/618/619) should start, but expect them to be far too slow.
 
 Since 0.5.6.2, when the bundled Turnip cannot drive the GPU, the app falls back to the device's own
