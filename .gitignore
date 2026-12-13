@@ -758,6 +758,7 @@ CMakeUserPresets.json
 !/.github/workflows/build-android.yml
 !/.github/ci-step.sh
 !/.github/preview-release-notes.md
+!/.github/release-notes/
 
 # Reproducible touch regression runner and arithmetic fixtures.
 !/glue/rexglue-sdk-main/tools/verify_controls_regressions.py

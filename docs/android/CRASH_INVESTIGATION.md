@@ -1,6 +1,7 @@
 # Crash investigation: "flying cars" and crashes in the physics code
 
-Status: **mitigated, root cause open** (December 2026).
+Status: **no launches and no crashes in testing with 0.5.9.4** (December 2026); tested on one
+device, the root cause is not pinned down.
 
 Players reported crashes to the home screen every 6 to 30 minutes of play (about 10 on average)
 on 0.5.9.3. Most of them follow a physics blow-up: **a car, or a character's ragdoll, is
@@ -20,11 +21,17 @@ Test device: Retroid Pocket Flip 2 (Snapdragon 865 / Adreno 650, Android 13, bun
 - The game also releases an object that three other objects still reference (seen in the log
   90 seconds before one of the crashes). The physics then runs on reused memory, which explains
   both the launched cars and the crash that follows.
-- **Mitigation:** every load from such a child table is now checked (8 sites in 7 functions).
-  A child that is no longer a live object is replaced by the instance itself, which is what the
-  title does for an instance without children. Before this, only one of the eight loads was
-  checked, and only for readability.
-- **Not fixed:** who frees the object too early. The guards log enough to follow this up.
+- The pooled objects are most likely **contact manifolds** of collision pairs, and the pool's
+  free list was being fed objects twice, from **three worker threads at once**.
+- **What 0.5.9.4 does:** every load from a child table is checked (8 sites in 7 functions); the
+  pool refuses to take an object back twice or to take back or hand out a dead one; the main
+  thread waits until the collision tasks have really finished; and the entity list walk skips a
+  manifold whose contacts reference a released object.
+- **Result:** with these builds the tester saw no more launched cars, and the last build ran
+  without crashes ("runs beautifully"). Two freezes were seen with the build before it.
+- **Not settled:** exactly how two threads come to work on one manifold. The collision task sync
+  never logged a task still running in the one session logged with it, so which change stopped
+  the launches is not proven. The guards log enough to follow this up.
 
 ## The crashes
 

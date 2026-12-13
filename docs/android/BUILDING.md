@@ -99,6 +99,11 @@ push (documentation-only changes excepted) and on demand:
    (the unstripped `libmain.so`, zstd-compressed, for symbolizing crash reports; see
    [CRASH_INVESTIGATION.md](CRASH_INVESTIGATION.md#2-from-the-native-address-to-the-powerpc-instruction)).
 
+**Releases:** bump `versionName` in `os/android/app/build.gradle.kts`, add a section to
+`CHANGELOG.md` and the release text as `.github/release-notes/v<version>.md` (same placeholders
+as below), then push a tag `v<version>` at that commit. The workflow builds it and publishes the
+release with the APK and the symbols (marked as the latest release).
+
 **Pre-releases:** on the repository's **Releases** page, draft a new release with a new tag
 `preview-<commit>` (target: the branch or commit to publish), tick **Set as a pre-release**,
 leave the text empty and publish it. The workflow then builds that commit and attaches the APK

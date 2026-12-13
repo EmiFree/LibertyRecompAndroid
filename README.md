@@ -18,28 +18,33 @@ Mesa Turnip driver. There is no emulator in between.
 The original project went on hiatus in October 2026 and asked for work to continue in forks.
 **This fork continues it**, starting from 0.5.9.3, with stability first.
 
-**Current work: the crashes after "flying cars".** On 0.5.9.3 the game crashes to the home screen
-every 6 to 30 minutes (about 10 on average), usually right after a car or a character's ragdoll is
-launched into the air. The crashes have been traced to stale objects in the physics code's child
-tables; every access to those tables is now guarded, and the search for the code that frees the
-objects too early continues. The analysis, the evidence and what was ruled out are in
-**[CRASH_INVESTIGATION.md](docs/android/CRASH_INVESTIGATION.md)**.
+### 0.5.9.4: the "flying cars" crashes
 
-What the fork has added so far ([CHANGELOG.md](CHANGELOG.md)):
+On 0.5.9.3 the game crashes to the home screen every 6 to 30 minutes (about 10 on average),
+usually right after a car or a character's ragdoll is launched into the air. **0.5.9.4 fixes
+this in testing:** no more launched cars and no more of those crashes on the test device.
 
-- **Crash guards** on all eight child-table loads in the physics code (one before).
+**[Download 0.5.9.4 from Releases](../../releases)**. It installs as a separate app,
+**Liberty Preview**, next to the regular one: install the game into it once, and optionally
+bring your saves along ([PREVIEW.md](docs/android/PREVIEW.md)).
+
+How it was tracked down, from crash reports to guest code: the physics code's contact manifolds
+came from a pool whose free list was being fed objects twice, by several worker threads at once,
+so one manifold could end up with two collision pairs. The analysis, the evidence, what was ruled
+out and what is still open are in **[CRASH_INVESTIGATION.md](docs/android/CRASH_INVESTIGATION.md)**.
+
+What the fork has added ([CHANGELOG.md](CHANGELOG.md)):
+
+- **Physics stability:** guards on all eight child-table loads, a protected manifold pool, the
+  main thread waiting for the collision tasks, and a guarded entity list walk.
 - **Builds on Linux and in GitHub Actions:** every push produces a test APK and its debug symbols.
 - **Preview builds:** "Liberty Preview" installs next to the regular app, so fixes can be tested
   without risking the installed game and saves ([PREVIEW.md](docs/android/PREVIEW.md)).
 - **Crash tooling:** [`tombstone_fault.py`](os/android/scripts/tombstone_fault.py) recovers the
   real fault behind a crash report's SIGABRT.
 
-Test device: Retroid Pocket Flip 2 (Snapdragon 865 / Adreno 650, Android 13).
-
-**Test builds:** published as **[pre-releases](../../releases)** (no GitHub account needed), and
-every push leaves one in its [Android APK (preview)](../../actions/workflows/build-android.yml)
-run under *Artifacts*. See [PREVIEW.md](docs/android/PREVIEW.md) for installing them and for
-what to send back after a test.
+Test device: Retroid Pocket Flip 2 (Snapdragon 865 / Adreno 650, Android 13). Reports from other
+devices are very welcome: [PREVIEW.md](docs/android/PREVIEW.md#reporting-a-test) says what to send.
 
 ## The original project
 

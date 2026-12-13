@@ -28,8 +28,8 @@ android {
         targetSdk     = 35
         // CI preview builds pass a growing -PlibertyVersionCode so each one
         // installs as an update of the previous one.
-        versionCode   = (project.findProperty("libertyVersionCode") as String?)?.toInt() ?: 18
-        versionName   = "0.5.9.3"
+        versionCode   = (project.findProperty("libertyVersionCode") as String?)?.toInt() ?: 19
+        versionName   = "0.5.9.4"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

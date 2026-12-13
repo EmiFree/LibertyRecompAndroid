@@ -1,10 +1,17 @@
 # Changelog
 
 Changes in this fork since the original project's last version,
-[0.5.9.3](https://github.com/vaduur/LibertyRecompAndroid) (commit `e6a8b0a`, October 2026). The
-app still reports 0.5.9.3; test builds add `-preview+<commit>` ([PREVIEW.md](docs/android/PREVIEW.md)).
+[0.5.9.3](https://github.com/vaduur/LibertyRecompAndroid) (commit `e6a8b0a`, October 2026). Builds
+from this fork install as a separate app, **Liberty Preview**, next to the regular one, and their
+version ends in `-preview+<commit>` ([PREVIEW.md](docs/android/PREVIEW.md)).
 
-## Unreleased
+## 0.5.9.4 (2026-12-13)
+
+The first release of this fork, focused on one bug: on 0.5.9.3 the game crashed every 6 to 30
+minutes, usually right after a car or a character's ragdoll was launched into the air. In testing
+on a Retroid Pocket Flip 2 the launches and those crashes are gone with this build. Tested on one
+device so far; see [CRASH_INVESTIGATION.md](docs/android/CRASH_INVESTIGATION.md) for what was
+changed and what is still open.
 
 ### Stability
 
