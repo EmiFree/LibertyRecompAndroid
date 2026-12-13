@@ -64,6 +64,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          # Gradle's dependency cache: Maven Central answers 429 (Too Many
+          # Requests) to runners now and then, which failed a release build.
+          cache: gradle
+          cache-dependency-path: |
+            os/android/*.gradle.kts
+            os/android/app/*.gradle.kts
+            os/android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Host tools
         run: |
@@ -107,7 +114,15 @@ jobs:
       - name: APK
         run: |
           # build_apk.sh derives the version code from the commit time.
-          .github/ci-step.sh APK bash os/android/scripts/build_apk.sh preview
+          # Retried: dependency downloads fail now and then (HTTP 429).
+          for attempt in 1 2 3; do
+            if .github/ci-step.sh APK bash os/android/scripts/build_apk.sh preview; then
+              break
+            fi
+            [ "$attempt" = 3 ] && exit 1
+            echo "APK attempt $attempt failed; retrying in $((attempt * 60)) s"
+            sleep $((attempt * 60))
+          done
           mkdir -p dist
           cp os/android/app/build/outputs/apk/preview/app-preview.apk \
             "dist/LibertyPreview-${GITHUB_SHA::7}.apk"
