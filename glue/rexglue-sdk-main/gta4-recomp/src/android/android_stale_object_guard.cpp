@@ -212,20 +212,81 @@ extern "C" void sub_8296E310(PPCContext& ctx, uint8_t* base) {
 // sub_82477E30 for each entity's children (entity+652+i*4), the table
 // sub_8297CE78 reads. A collision left small integers in it (child=00000B32,
 // then 00000002, 2026-10-10): sub_8297CE78's guard took its empty path, and
-// sub_82477E30 then faulted reading the child's +52. A child that does not
-// lead to mapped memory is skipped; the next frame walks the table again.
+// sub_82477E30 then faulted reading the child's +52. A child that is not a
+// live object is skipped; the next frame walks the table again.
+//
+// sub_82477E30 then goes over the child's contact points (+128 + i*176, count
+// at +1184) and, for each whose flags byte at +165 has 0x40 and 0x80 set,
+// calls sub_82476E38 on it, which reads the collider at point+160 and the
+// objects at collider+60/+64 and calls their virtual methods (sub_8296BF78 ->
+// sub_8296B760, slot 88). Three crashes on 2026-12-12/13 came from there: a
+// child that was not a live object, and twice an object whose vtable read 0
+// (one that had been released and reset while a contact still referenced it).
+// Such a child is skipped too.
+namespace {
+constexpr uint32_t kContactBase = 128;
+constexpr uint32_t kContactSize = 176;
+constexpr uint32_t kContactFlags = 165;
+constexpr uint32_t kContactCollider = 160;
+
+// The reason an object at `object` (from collider+60/+64) cannot take the
+// virtual calls sub_82476E38 makes, or nullptr. 0 is fine (the title checks).
+const char* ColliderObjectProblem(uint32_t object) {
+  if (!object) return nullptr;
+  if (!Readable(object, 200)) return "object-unmapped";
+  const uint32_t vtable = LoadU32(object);
+  if (!vtable) return "object-vtable-0";
+  if (!Readable(vtable, 92)) return "object-vtable-unmapped";
+  return nullptr;
+}
+
+// The reason sub_82477E30 cannot process `child`, or nullptr.
+const char* ContactChildProblem(uint32_t child, uint32_t* where) {
+  *where = child;
+  int32_t entries = 0;
+  if (const char* reason = ChildProblem(child, &entries)) return reason;
+  for (int32_t i = 0; i < entries; ++i) {
+    const uint32_t contact = child + kContactBase + uint32_t(i) * kContactSize;
+    const uint32_t flags = LoadU32(contact + (kContactFlags & ~3u)) >> (8 * (3 - (kContactFlags & 3)));
+    if ((flags & 0xC0) != 0xC0) continue;
+    *where = contact;
+    const uint32_t collider = LoadU32(contact + kContactCollider);
+    if (!Readable(collider, 116)) return "collider-unmapped";
+    for (uint32_t offset : {60u, 64u}) {
+      *where = collider + offset;
+      if (const char* reason = ColliderObjectProblem(LoadU32(collider + offset))) return reason;
+    }
+  }
+  return nullptr;
+}
+}  // namespace
+
 extern "C" void sub_82477E30(PPCContext& ctx, uint8_t* base) {
   const uint32_t child = ctx.r3.u32;
-  if (!REXCVAR_GET(gta4_stale_object_guard) || Readable(child + 52, 8)) {
+  if (!REXCVAR_GET(gta4_stale_object_guard) || !Readable(child + 52, 8)) {
+    if (REXCVAR_GET(gta4_stale_object_guard)) {
+      const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (count <= 32 || !(count % 1024)) {
+        __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                            "stale-object-guard: #%llu sub_82477E30 child=%08X",
+                            static_cast<unsigned long long>(count), child);
+      }
+      return;
+    }
     __imp__sub_82477E30(ctx, base);
     return;
   }
-  const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
-  if (count <= 8 || !(count % 1024)) {
-    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                        "stale-object-guard: #%llu sub_82477E30 child=%08X",
-                        static_cast<unsigned long long>(count), child);
+  uint32_t where = 0;
+  if (const char* reason = ContactChildProblem(child, &where)) {
+    const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (count <= 32 || !(count % 1024)) {
+      __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                          "stale-object-guard: #%llu sub_82477E30 child=%08X reason=%s at=%08X",
+                          static_cast<unsigned long long>(count), child, reason, where);
+    }
+    return;
   }
+  __imp__sub_82477E30(ctx, base);
 }
 
 // --- The pool these instances come from --------------------------------------

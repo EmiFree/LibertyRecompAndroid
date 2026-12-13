@@ -70,6 +70,11 @@ android {
             versionNameSuffix   = "-preview" +
                 ((project.findProperty("libertyBuildLabel") as String?)?.let { "+$it" } ?: "")
             signingConfig       = signingConfigs.getByName("preview")
+            // Debuggable, so that a frozen game can be inspected from a
+            // computer (`adb shell debuggerd -b <pid>` prints every thread's
+            // native stack) and run-as works. The native code is unchanged.
+            isDebuggable        = true
+            isJniDebuggable     = true
             matchingFallbacks  += listOf("release")
         }
     }
