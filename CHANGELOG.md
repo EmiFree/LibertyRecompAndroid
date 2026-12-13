@@ -15,6 +15,10 @@ app still reports 0.5.9.3; test builds add `-preview+<commit>` ([PREVIEW.md](doc
   before. A child that is no longer a live object (misaligned, not writable, or with an
   impossible entry count) is replaced by the instance itself. `3bc829c`, `5cabb51`.
   Full write-up: [CRASH_INVESTIGATION.md](docs/android/CRASH_INVESTIGATION.md).
+- **Collision tasks and the main thread:** the main thread waits until the collision tasks have
+  really finished before it uses their results, queues new ones or runs its own physics step,
+  and logs when they had not (`gta4_collision_task_sync`). Three worker threads were caught
+  giving back the same contact manifold at once. `bd374db`.
 - **The entity pool is protected:** giving back an entity that is not live, already free or
   listed twice (`sub_8296DA90`) is skipped, and an allocation (`sub_82952FD8`) never hands out a
   dead entry; each case is logged with the guest caller. Found from a crash with all child loads

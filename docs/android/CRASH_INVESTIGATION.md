@@ -44,6 +44,8 @@ Test device: Retroid Pocket Flip 2 (Snapdragon 865 / Adreno 650, Android 13, bun
 | 12-12 14:20 | preview `8b66209` (strict FP) | main | `sub_8296B0E8` ← `sub_8296E638` ← `sub_8297CE78` | write `0x832FFF50` (read-only) |
 | 12-12 16:33 | preview `5cabb51` | main | `sub_8297CE78`, `gta4_recomp.78.cpp:3781` | read `0xE97` |
 | 12-12 22:13 | preview `3bc829c` (all child loads guarded) | worker | `sub_8296DB98` ← `sub_82952FD8` ← `sub_829C06A0` | write `0x4A0` |
+| 12-12 22:39 | preview `513150b` (pool guarded) | main | `sub_82476E38` ← `sub_82477E30` ← `sub_82477EF0` | read `0x10C` |
+| 12-12 23:16 | preview `513150b` | main | `sub_8296B760` ← `sub_8296BF78` ← `sub_82476E38` ← `sub_82477E30` | read `0x58` |
 
 Offsets in the official 0.5.9.3 APK do not map onto local builds: it was built with a PGO
 profile that is not in the repository, so code inside functions is laid out differently. The
@@ -140,6 +142,31 @@ overwrite each other's instance. That is what the stale child tables look like f
 and it would explain the launches as well. The pool is global; all six allocation sites and
 eight release sites go through these two functions.
 
+### Three worker threads on one manifold
+
+Seen with the pool guard (preview `513150b`), in the debug logs of 12-12:
+
+- The guard fired 44 times from the same code, `caller=8296E2BC` (`sub_8296E288`, which gives a
+  manifold's children back before it adds a contact point), with `duplicate-child` (a child
+  listed twice in a table) and `already-free` (an entity given back while on the free stack).
+  A few more came from `829C4ADC` and `829C2580`.
+- They came in bursts: 32 within 0.4 s, from **three worker threads at once**, mostly about the
+  same entity. Two of the three bursts were followed by a crash on the main thread, 38 s and
+  0.1 s later; the third session ran on for half an hour.
+
+The pooled entities look like **contact manifolds** of collision pairs: up to six 176-byte
+contact points, and child manifolds for composite shapes. A pair owns its manifold, so threads
+should never meet on one. Contact points of one pair applied to another would push a car with a
+force that belongs elsewhere, which matches the launches.
+
+How the work is split: `sub_829569E0` queues N collision tasks (`sub_82954C48`; each runs
+`sub_82954A98`, which takes batches of pairs from a shared index under a spinlock), does work of
+its own, and waits for all tasks in `sub_82955D10` (`sub_8285D170`, a wait-all
+`WaitForMultipleObjects` on the tasks' events). The batch spinlock, the compare-exchange under it
+and the POSIX wait-all were read and look correct. The open question is whether the main thread
+or a new round of tasks starts while tasks of the previous round still run, for example because
+an event was still signalled from an earlier round.
+
 ### An object freed while referenced
 
 In the log of the 12-12 14:20 crash, 90 seconds before the crash, the matrix-copy guard in
@@ -175,6 +202,7 @@ notes say that changes in thread timing made it more or less frequent.
 |---|---|
 | `5cabb51` | `GTA4_StaleChildGuard` requires a live child: 16-byte aligned, writable through `+1187` (guest page protection), and an entry count of 0..6. Guard logs say why a child or a matrix-copy chain was rejected. |
 | `3bc829c` | All eight child-table loads are guarded (`CHILD_SITES` in [`tools/apply_generated_patches.py`](../../glue/rexglue-sdk-main/gta4-recomp/tools/apply_generated_patches.py)). |
+| `bd374db` | **Measurement and fix attempt:** `android_collision_task_sync.cpp` counts queued collision tasks that have not finished. When the wait for them returns, a new round is queued or the main physics step (`sub_82955F60`) starts while some still run, it logs `collision-task-sync: ... with N collision tasks still running; waited X us` and waits for them (at most 200 ms; if that runs out the count is wrong and the sync turns itself off for the session). `gta4_collision_task_sync`, on. |
 | `5529270` | The pool's release (`sub_8296DA90`) and allocation (`sub_82952FD8`) are wrapped. Under the pool's own recursive lock, a release skips entities that are not live, are already on the free stack or are listed twice; an allocation drops a top entry that is not a live entity. Each skip is logged with the guest caller. |
 
 The guards are on by default and can be turned off with `--gta4_stale_object_guard=false`.
@@ -195,6 +223,9 @@ the entity back.
 
 ## Open questions and next steps
 
+0. **Do the main thread and the collision tasks overlap?** `collision-task-sync` lines in a
+   debug log of `bd374db` or later answer it: with them, the overlap was real and is now
+   prevented; without them (and with the launches still there), the overlap is elsewhere.
 1. **Who frees the object?** A `pool-release ... reason=already-free` line names the guest code
    (`caller`) that gives an entity back a second time; that is the first place to read. The other
    guard lines record the stale pointer, its first word and which check failed. Collected over several sessions, they should show which kind of object is
