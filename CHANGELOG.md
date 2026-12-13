@@ -20,35 +20,35 @@ changed and what is still open.
   eight loads in seven functions (`sub_8297CE78` twice, `sub_8297AF90`, `sub_8297B1B8`,
   `sub_8297B798`, `sub_82998860`, `sub_829C06A0`, `sub_829CB3B8`), where only one was checked
   before. A child that is no longer a live object (misaligned, not writable, or with an
-  impossible entry count) is replaced by the instance itself. `3bc829c`, `5cabb51`.
+  impossible entry count) is replaced by the instance itself. `4218ebc`, `356a547`.
   Full write-up: [CRASH_INVESTIGATION.md](docs/android/CRASH_INVESTIGATION.md).
 - **Entity list walk:** a manifold whose contacts reference a released object (vtable 0) is
-  skipped instead of crashing. Preview builds are debuggable for diagnosing freezes. `8b4cc3d`.
+  skipped instead of crashing. Preview builds are debuggable for diagnosing freezes. `7408155`.
 - **Collision tasks and the main thread:** the main thread waits until the collision tasks have
   really finished before it uses their results, queues new ones or runs its own physics step,
   and logs when they had not (`gta4_collision_task_sync`). Three worker threads were caught
-  giving back the same contact manifold at once. `bd374db`.
+  giving back the same contact manifold at once. `dd6e97d`.
 - **The entity pool is protected:** giving back an entity that is not live, already free or
   listed twice (`sub_8296DA90`) is skipped, and an allocation (`sub_82952FD8`) never hands out a
   dead entry; each case is logged with the guest caller. Found from a crash with all child loads
-  guarded (12-12 22:13). `5529270`.
+  guarded (12-12 22:13). `9a726de`.
 - The stale-object guard logs why it rejected a pointer (reason, first word, entry count, the
-  failing link of a pointer chain), to find out which object is freed too early. `5cabb51`.
+  failing link of a pointer chain), to find out which object is freed too early. `356a547`.
 
 ### Build and testing
 
 - The APK builds on **Linux** as well as on Windows (Git Bash): `env.sh`, `setup_host_tools.sh`,
-  `build_native.sh` and `materialize_symlinks.py` handle both. `cfbd8a9`.
+  `build_native.sh` and `materialize_symlinks.py` handle both. `ea4a975`.
 - **GitHub Actions** builds a test APK on every push, with the unstripped `libmain.so` as a
   second artifact for symbolizing crash reports. A failing step reports its error lines as run
-  annotations. `cfbd8a9`, `0ec303c`.
+  annotations. `ea4a975`, `b5bf206`.
 - **Preview build type:** "Liberty Preview" (`com.libertyrecomp.preview`) installs next to the
   regular app, signed with a shared preview key, with the commit time as version code, so test
-  builds update each other without losing the installed game. `cfbd8a9`, `b7523dd`.
+  builds update each other without losing the installed game. `ea4a975`, `f5367af`.
 - **Pre-releases:** publishing a GitHub release tagged `preview-<commit>` makes the workflow
   build that commit and attach the APK, the symbols and the release text
   ([BUILDING.md](docs/android/BUILDING.md#github-actions)).
-- The missing `tools/check_hack_registry.py` no longer stops `build_native.sh`. `cfbd8a9`.
+- The missing `tools/check_hack_registry.py` no longer stops `build_native.sh`. `ea4a975`.
 
 ### Tools and documentation
 
@@ -62,4 +62,4 @@ changed and what is still open.
 
 - `-ffp-model=strict` for the recompiled game code, as the desktop builds use: no effect on the
   physics crashes and slightly slower, so it is off by default again
-  (`LIBERTY_ANDROID_STRICT_FP`). `8b66209`, `5cabb51`.
+  (`LIBERTY_ANDROID_STRICT_FP`). `b99ab74`, `356a547`.

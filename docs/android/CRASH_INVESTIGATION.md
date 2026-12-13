@@ -48,12 +48,12 @@ Test device: Retroid Pocket Flip 2 (Snapdragon 865 / Adreno 650, Android 13, bun
 | 12-11 00:24 | 0.5.9.3 | main | `sub_829CB030` ← `sub_829CBA90` | write `0x820A631C` (read-only) |
 | 12-11 00:39 | 0.5.9.3 | main | `sub_8296B0E8` ← `sub_8296E638` ← `sub_8297CE78` | write `0x832FFF50` (read-only) |
 | 12-11 19:31 | 0.5.9.3, safe mode | main | `sub_8296B0E8` ← `sub_8296E638` ← `sub_8297CE78` | – |
-| 12-12 14:20 | preview `8b66209` (strict FP) | main | `sub_8296B0E8` ← `sub_8296E638` ← `sub_8297CE78` | write `0x832FFF50` (read-only) |
-| 12-12 16:33 | preview `5cabb51` | main | `sub_8297CE78`, `gta4_recomp.78.cpp:3781` | read `0xE97` |
-| 12-12 22:13 | preview `3bc829c` (all child loads guarded) | worker | `sub_8296DB98` ← `sub_82952FD8` ← `sub_829C06A0` | write `0x4A0` |
-| 12-12 22:39 | preview `513150b` (pool guarded) | main | `sub_82476E38` ← `sub_82477E30` ← `sub_82477EF0` | read `0x10C` |
-| 12-12 23:16 | preview `513150b` | main | `sub_8296B760` ← `sub_8296BF78` ← `sub_82476E38` ← `sub_82477E30` | read `0x58` |
-| 12-13 14:36 | preview `d40c1f0` (task sync) | main | `sub_8296B760` ← `sub_8296BF78` ← `sub_82476E38` ← `sub_82477E30` | read `0x58` (vtable 0) |
+| 12-12 14:20 | preview `b99ab74` (strict FP) | main | `sub_8296B0E8` ← `sub_8296E638` ← `sub_8297CE78` | write `0x832FFF50` (read-only) |
+| 12-12 16:33 | preview `356a547` | main | `sub_8297CE78`, `gta4_recomp.78.cpp:3781` | read `0xE97` |
+| 12-12 22:13 | preview `4218ebc` (all child loads guarded) | worker | `sub_8296DB98` ← `sub_82952FD8` ← `sub_829C06A0` | write `0x4A0` |
+| 12-12 22:39 | preview `8adcd37` (pool guarded) | main | `sub_82476E38` ← `sub_82477E30` ← `sub_82477EF0` | read `0x10C` |
+| 12-12 23:16 | preview `8adcd37` | main | `sub_8296B760` ← `sub_8296BF78` ← `sub_82476E38` ← `sub_82477E30` | read `0x58` |
+| 12-13 14:36 | preview `3b07722` (task sync) | main | `sub_8296B760` ← `sub_8296BF78` ← `sub_82476E38` ← `sub_82477E30` | read `0x58` (vtable 0) |
 
 Offsets in the official 0.5.9.3 APK do not map onto local builds: it was built with a PGO
 profile that is not in the repository, so code inside functions is laid out differently. The
@@ -152,7 +152,7 @@ eight release sites go through these two functions.
 
 ### Three worker threads on one manifold
 
-Seen with the pool guard (preview `513150b`), in the debug logs of 12-12:
+Seen with the pool guard (preview `8adcd37`), in the debug logs of 12-12:
 
 - The guard fired 44 times from the same code, `caller=8296E2BC` (`sub_8296E288`, which gives a
   manifold's children back before it adds a contact point), with `duplicate-child` (a child
@@ -177,7 +177,7 @@ an event was still signalled from an earlier round.
 
 ### With the collision task sync
 
-With preview `d40c1f0` the player saw **no more launched cars**, but the game **froze twice**
+With preview `3b07722` the player saw **no more launched cars**, but the game **froze twice**
 (no logs of those sessions) and crashed once without a launch. The session that was logged has
 no `collision-task-sync` line, so the sync never found a task still running in it; whether it
 changed anything is not settled yet. In that session a child-table entry `0xE92` stayed in a
@@ -208,7 +208,7 @@ notes say that changes in thread timing made it more or less frequent.
 | Suspect | How it was tested | Result |
 |---|---|---|
 | The port's speed shortcuts and gameplay tweaks (frame-wait sleep, streaming changes, guest spinlock spins, renderer shortcuts, …) | Launcher **safe mode** (59 values reset; confirmed in the log) | Crash after 30 min, same site; the player found it more stable (fewer launches) |
-| Float math moved across the flush-to-zero switches (Android built without `-ffp-model=strict`, unlike desktop) | Preview `8b66209` with `-ffp-model=strict` for the game code | Car launched, immediate crash; slightly slower. Strict FP is off again (`LIBERTY_ANDROID_STRICT_FP`) |
+| Float math moved across the flush-to-zero switches (Android built without `-ffp-model=strict`, unlike desktop) | Preview `b99ab74` with `-ffp-model=strict` for the game code | Car launched, immediate crash; slightly slower. Strict FP is off again (`LIBERTY_ANDROID_STRICT_FP`) |
 | The renderer writing into guest memory late (resolves, queries) | Code review of `gta4_native` | It writes only the completed-frame counter and synchronous texture locks |
 | The XMA decoder writing into released buffers | Code review | Release and decode run under the same lock; released contexts are disabled |
 | ABA in emulated `lwarx`/`stwcx.` (value-compare CAS) | Scan of all generated code | 48 `lwarx` sites, all simple counters, no lock-free pops |
@@ -219,11 +219,11 @@ notes say that changes in thread timing made it more or less frequent.
 
 | Commit | Change |
 |---|---|
-| `5cabb51` | `GTA4_StaleChildGuard` requires a live child: 16-byte aligned, writable through `+1187` (guest page protection), and an entry count of 0..6. Guard logs say why a child or a matrix-copy chain was rejected. |
-| `3bc829c` | All eight child-table loads are guarded (`CHILD_SITES` in [`tools/apply_generated_patches.py`](../../glue/rexglue-sdk-main/gta4-recomp/tools/apply_generated_patches.py)). |
-| `8b4cc3d` | `sub_82477E30` skips a child that fails the child check, or whose contacts to be processed reference a collider or object that is unreadable or has a vtable of 0; the reason and address are logged. Preview builds are debuggable, so a frozen game can be inspected with `adb shell debuggerd -b <pid>`. |
-| `bd374db` | **Measurement and fix attempt:** `android_collision_task_sync.cpp` counts queued collision tasks that have not finished. When the wait for them returns, a new round is queued or the main physics step (`sub_82955F60`) starts while some still run, it logs `collision-task-sync: ... with N collision tasks still running; waited X us` and waits for them (at most 200 ms; if that runs out the count is wrong and the sync turns itself off for the session). `gta4_collision_task_sync`, on. |
-| `5529270` | The pool's release (`sub_8296DA90`) and allocation (`sub_82952FD8`) are wrapped. Under the pool's own recursive lock, a release skips entities that are not live, are already on the free stack or are listed twice; an allocation drops a top entry that is not a live entity. Each skip is logged with the guest caller. |
+| `356a547` | `GTA4_StaleChildGuard` requires a live child: 16-byte aligned, writable through `+1187` (guest page protection), and an entry count of 0..6. Guard logs say why a child or a matrix-copy chain was rejected. |
+| `4218ebc` | All eight child-table loads are guarded (`CHILD_SITES` in [`tools/apply_generated_patches.py`](../../glue/rexglue-sdk-main/gta4-recomp/tools/apply_generated_patches.py)). |
+| `7408155` | `sub_82477E30` skips a child that fails the child check, or whose contacts to be processed reference a collider or object that is unreadable or has a vtable of 0; the reason and address are logged. Preview builds are debuggable, so a frozen game can be inspected with `adb shell debuggerd -b <pid>`. |
+| `dd6e97d` | **Measurement and fix attempt:** `android_collision_task_sync.cpp` counts queued collision tasks that have not finished. When the wait for them returns, a new round is queued or the main physics step (`sub_82955F60`) starts while some still run, it logs `collision-task-sync: ... with N collision tasks still running; waited X us` and waits for them (at most 200 ms; if that runs out the count is wrong and the sync turns itself off for the session). `gta4_collision_task_sync`, on. |
+| `9a726de` | The pool's release (`sub_8296DA90`) and allocation (`sub_82952FD8`) are wrapped. Under the pool's own recursive lock, a release skips entities that are not live, are already on the free stack or are listed twice; an allocation drops a top entry that is not a live entity. Each skip is logged with the guest caller. |
 
 The guards are on by default and can be turned off with `--gta4_stale_object_guard=false`.
 When one fires, logcat (and the debug log) gets a line in one of these formats (`reason` is
@@ -244,7 +244,7 @@ the entity back.
 ## Open questions and next steps
 
 0. **Do the main thread and the collision tasks overlap?** `collision-task-sync` lines in a
-   debug log of `bd374db` or later answer it: with them, the overlap was real and is now
+   debug log of `dd6e97d` or later answer it: with them, the overlap was real and is now
    prevented; without them (and with the launches still there), the overlap is elsewhere.
 1. **Who frees the object?** A `pool-release ... reason=already-free` line names the guest code
    (`caller`) that gives an entity back a second time; that is the first place to read. The other

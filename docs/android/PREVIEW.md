@@ -16,7 +16,7 @@ its installed game and saves untouched.
   `LibertyPreview-<commit>` under **Artifacts** (a zip with the APK inside; artifacts need a
   GitHub account).
 
-The version name tells which commit a build comes from, for example `0.5.9.3-preview+3bc829c`.
+The version name tells which commit a build comes from, for example `0.5.9.3-preview+4218ebc`.
 The version code is the commit time in minutes, so a newer commit always installs over an older
 one, whether it was built by CI or locally ([BUILDING.md](BUILDING.md#preview-builds)).
 
@@ -31,7 +31,7 @@ On the device, open the APK and allow installing from that source. Or, with a co
 USB debugging on (*Developer options > USB debugging*):
 
 ```bash
-adb install -r LibertyPreview-3bc829c.apk
+adb install -r LibertyPreview-4218ebc.apk
 ```
 
 `adb install` reports the reason when Android refuses a package (for example
