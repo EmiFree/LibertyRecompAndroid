@@ -10,7 +10,11 @@ name: Android APK (preview)
 # pre-release" ticked, once this file is on the default branch) attaches the
 # build to it. The text comes from .github/release-notes/<tag>.md when that
 # exists, else from .github/preview-release-notes.md; a release written on
-# GitHub keeps its own text.
+# GitHub keeps its own text. Running the workflow by hand with a tag in
+# "Attach the build to this existing release" builds that tag's commit and
+# adds the files to its release (for a release whose own run never happened,
+# e.g. while Actions were off), and fills in the text if it is empty or still
+# holds the template's placeholders.
 
 on:
   workflow_dispatch:
@@ -19,6 +23,10 @@ on:
         description: 'Publish this build as a pre-release (tag preview-<commit>)'
         type: boolean
         default: false
+      release_tag:
+        description: 'Attach the build to this existing release (its tag, e.g. v0.5.9.4)'
+        type: string
+        default: ''
   release:
     types: [published]
   push:
@@ -29,7 +37,7 @@ on:
       - 'docs/**'
 
 concurrency:
-  group: android-apk-${{ github.ref }}
+  group: android-apk-${{ github.ref }}-${{ inputs.release_tag }}
   cancel-in-progress: true
 
 permissions:
@@ -55,6 +63,9 @@ jobs:
           df -h /
 
       - uses: actions/checkout@v4
+        with:
+          # Empty (the triggering commit) unless a run by hand names a release.
+          ref: ${{ inputs.release_tag }}
 
       - uses: actions/setup-python@v5
         with:
@@ -124,8 +135,9 @@ jobs:
             sleep $((attempt * 60))
           done
           mkdir -p dist
+          short=$(git rev-parse HEAD | cut -c1-7)
           cp os/android/app/build/outputs/apk/preview/app-preview.apk \
-            "dist/LibertyPreview-${GITHUB_SHA::7}.apk"
+            "dist/LibertyPreview-${short}.apk"
           ls -la dist
 
       - uses: actions/upload-artifact@v4
@@ -140,7 +152,7 @@ jobs:
       - name: Symbols
         run: |
           zstd -q -T0 -10 out/build/android-arm64/glue/gta4-recomp/libmain.so \
-            -o "dist/libmain-${GITHUB_SHA::7}.so.zst"
+            -o "dist/libmain-$(git rev-parse HEAD | cut -c1-7).so.zst"
           ls -la dist
 
       - uses: actions/upload-artifact@v4
@@ -155,13 +167,15 @@ jobs:
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       (github.event_name == 'release' && (startsWith(github.event.release.tag_name, 'preview-') ||
                                           startsWith(github.event.release.tag_name, 'v'))) ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish)
+      (github.event_name == 'workflow_dispatch' && (inputs.publish || inputs.release_tag != ''))
     needs: apk
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -172,15 +186,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          DISPATCH_TAG: ${{ inputs.release_tag }}
         run: |
-          short="${GITHUB_SHA::7}"
+          sha=$(git rev-parse HEAD)
+          short="${sha::7}"
           apk="dist/LibertyPreview-${short}.apk"
           base=$(sed -n 's/.*versionName *= *"\(.*\)".*/\1/p' os/android/app/build.gradle.kts | head -1)
           code=$(( ($(git log -1 --format=%ct) - 1700000000) / 60 ))
           case "$GITHUB_EVENT_NAME" in
             release) tag="$RELEASE_TAG" ;;
             push) tag="$GITHUB_REF_NAME" ;;
-            *) tag="preview-${short}" ;;
+            *) tag="${DISPATCH_TAG:-preview-${short}}" ;;
           esac
           notes_source=".github/release-notes/${tag}.md"
           [ -f "$notes_source" ] || notes_source=.github/preview-release-notes.md
@@ -190,17 +206,21 @@ jobs:
               "$notes_source" > notes.md
           if gh release view "$tag" > /dev/null 2>&1; then
             # The release exists (published on GitHub): add the files, and the
-            # text if it has none.
+            # text if it has none or still holds the template's placeholders.
             gh release upload "$tag" dist/* --clobber
-            if [ -z "$(gh release view "$tag" --json body --jq .body)" ]; then
+            body=$(gh release view "$tag" --json body --jq .body)
+            if [ -z "$body" ] || grep -qE '@(SHORT_SHA|REPOSITORY|TAG|VERSION_NAME|VERSION_CODE|SHA256)@' <<< "$body"; then
               gh release edit "$tag" --notes-file notes.md
             fi
+          elif [ -n "$DISPATCH_TAG" ]; then
+            echo "::error::There is no release with the tag $DISPATCH_TAG."
+            exit 1
           elif [ "$GITHUB_EVENT_NAME" = push ]; then
             # A pushed version tag: the release of that version.
             gh release create "$tag" dist/* --verify-tag --latest \
               --title "Liberty Recompiled for Android ${base} (fork)" --notes-file notes.md
           else
             # A hand-started run: create the tag at this commit and a pre-release.
-            gh release create "$tag" dist/* --prerelease --target "$GITHUB_SHA" \
+            gh release create "$tag" dist/* --prerelease --target "$sha" \
               --title "Liberty Preview ${short} (test build)" --notes-file notes.md
           fi

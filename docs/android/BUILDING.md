@@ -113,6 +113,11 @@ first; `@SHORT_SHA@`, `@VERSION_CODE@`, `@SHA256@` and the other placeholders ar
 Once the workflow is on the default branch, **Actions** → **Android APK (preview)** →
 **Run workflow** with **Publish this build as a pre-release** ticked does all of this in one step.
 
+**A release without files:** when a release's own run never happened (for example while Actions
+were turned off on the fork), **Run workflow** with its tag in **Attach the build to this
+existing release** builds the tag's commit, uploads the APK and the symbols to that release, and
+fills in its text if the text is empty or still holds the template's placeholders.
+
 A first build takes about 25 minutes; ccache and the ThinLTO cache are kept between runs. When a
 step fails, [`.github/ci-step.sh`](../../.github/ci-step.sh) also turns its error lines and the
 end of its output into error annotations of the run, so the cause shows on the run's summary
