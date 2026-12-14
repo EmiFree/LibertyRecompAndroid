@@ -83,12 +83,24 @@ adb pull /sdcard/Android/data/com.libertyrecomp.preview/files/debug_logs ~/Liber
 adb pull /sdcard/Android/data/com.libertyrecomp.preview/files/crash_reports ~/LibertyLogs
 ```
 
-**If the game freezes**, before closing it, run this on the computer and send `freeze.txt`
-(preview builds are debuggable, so this prints the native stack of every thread):
+**If the game freezes**, don't close it. Find the game's process ID (the second column of the
+line that ends in `com.libertyrecomp.preview:game`):
 
 ```bash
-adb shell debuggerd -b $(adb shell pidof com.libertyrecomp.preview:game) > freeze.txt
+adb shell ps -A | grep -i liberty
 ```
+
+Then end the frozen game with SIGABRT, using that ID in place of `12345`. Preview builds are
+debuggable, so `run-as` may do this without root, and Android writes a tombstone with the native
+stack of every thread. (`debuggerd -b` would print the same without ending the game, but it needs
+root.)
+
+```bash
+adb shell run-as com.libertyrecomp.preview kill -ABRT 12345
+```
+
+Open Liberty Preview again: it saves the dump as a crash report (`SIGABRT (SI_USER)`) in
+`crash_reports`. Send that folder and `debug_logs`, as above.
 
 `crash_reports` holds a text report and the raw tombstone (`.tombstone.pb`) for every crash; the
 tombstone is what [`tombstone_fault.py`](../../os/android/scripts/tombstone_fault.py) reads the
