@@ -28,7 +28,9 @@ Test device: Retroid Pocket Flip 2 (Snapdragon 865 / Adreno 650, Android 13, bun
   thread waits until the collision tasks have really finished; and the entity list walk skips a
   manifold whose contacts reference a released object.
 - **Result:** with these builds the tester saw no more launched cars, and the last build ran
-  without crashes ("runs beautifully"). Two freezes were seen with the build before it.
+  without crashes ("runs beautifully"). Two freezes were seen with the build before it. Later
+  the same code froze in two different ways and crashed twice at a new site in a collision task
+  ([Freezes](#freezes)).
 - **Not settled:** exactly how two threads come to work on one manifold. The collision task sync
   never logged a task still running in the one session logged with it, so which change stopped
   the launches is not proven. The guards log enough to follow this up.
@@ -241,6 +243,54 @@ For the pool, `reason` is `dead-entity`, `already-free` (a double release), `dea
 `duplicate-child` or `child-count`; `caller` is the guest return address, i.e. the code that gave
 the entity back.
 
+## Freezes
+
+On 14 December 2026 the 0.5.9.4 code (`634095b`, the same native library as the release) froze in
+two different ways.
+
+**A loading screen that never ends.** Twice at the same point of one mission, right after a
+cutscene began, the game showed the loading screen and never left it. A dump of every thread
+(`run-as ... kill -ABRT`, see [PREVIEW.md](PREVIEW.md)) showed:
+
+- the loading-screen thread (`sub_821B5C90`) still drawing it at 30 frames per second;
+- the main game thread not blocked: it ran the scripts every frame (`sub_82A76358`, the script
+  interpreter, calling natives through `sub_82812260`);
+- the worker threads idle, and almost no disk reads (3 to 8 per second).
+
+So a mission script was waiting, frame after frame, for a condition that never came true. No guard
+and no `collision-task-sync` line fired in that session. With the same save, the original 0.5.9.3
+app passed this point. The test that would tell this fork's changes apart from the rest of the
+differences (the separate game install, the build without the original's PGO profile) was not
+done: the same point with `--gta4_stale_object_guard=false` and
+`--gta4_collision_task_sync=false` in `args.txt`. The cause is open.
+
+**The image stopping during play.** In another mission, during normal play, the image stopped
+for good. In the debug log the render thread's statistics end at that moment, while the main game
+thread (the busiest thread in the power monitor's list before and after) kept a core busy: it
+looped without finishing a frame. The guards had fired 20 minutes earlier in that session
+(`child-table ... misaligned`, `pool-release ... dead-entity`, `already-free`,
+`duplicate-child`), so the physics data was damaged again. A likely reading, not proven: damage
+that crashed 0.5.9.3 now sometimes ends in an endless loop instead. No dump was taken.
+
+**A new crash site.** Two crashes, each after about 50 minutes of play, were in a collision task:
+`sub_829546B0`, called by the task body `sub_82954A98`, on its path for a pair of one instance with
+itself. The bound it looks up (instance `+4`, the table at `+128`, the index at the collider's
+`+8`) was null or had a vtable of 0: again an object freed while collision data referenced it. No
+guard covers this site.
+
+**The freeze watchdog** (`aa58cb3`,
+[`android_freeze_watchdog.cpp`](../../glue/rexglue-sdk-main/gta4-recomp/src/android/android_freeze_watchdog.cpp))
+turns the second kind of freeze into a crash report. It watches the submitted-frame counter of
+the title's D3D device, which keeps moving while the game is paused or in the background. When it
+has not moved for `gta4_freeze_watchdog_seconds` (20) while the main game thread kept at least
+half a core busy, or for three times as long whatever that thread did, the watchdog sends SIGABRT
+to the main game thread. Android then records every thread's stack, with the main thread's as the
+crashing one, and the launcher shows it as a crash report; no computer is needed. It logs
+`freeze-watchdog: no frame for <s> s (frame <n>) while the main game thread (tid <tid>) used <p>%
+of a core (a loop|waiting); ...` just before. A gap of several seconds between two of its checks
+(Android froze the process, or the device slept) restarts its count. It cannot catch the first
+kind: the loading screen keeps drawing frames. `gta4_freeze_watchdog`, on.
+
 ## Open questions and next steps
 
 0. **Do the main thread and the collision tasks overlap?** `collision-task-sync` lines in a
@@ -255,5 +305,8 @@ the entity back.
    ragdoll bounds) and whether their release coincides with streaming bursts.
 3. **Reproduction:** a reliable way to trigger the launch (a particular place or kind of
    collision) would make the next steps much faster.
+4. **Freezes:** a watchdog crash report of a stopped image shows where the main thread loops. The
+   loading screen that never ends needs the test with the guards and the sync turned off, to tell
+   whether this fork's changes cause it.
 
 Test builds for this work are described in [PREVIEW.md](PREVIEW.md).

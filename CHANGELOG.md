@@ -5,6 +5,19 @@ Changes in this fork since the original project's last version,
 from this fork install as a separate app, **Liberty Preview**, next to the regular one, and their
 version ends in `-preview+<commit>` ([PREVIEW.md](docs/android/PREVIEW.md)).
 
+## Unreleased
+
+### Diagnostics
+
+- **Freeze watchdog:** when the image has not changed for 20 seconds while the main game thread
+  keeps a core busy (60 seconds if it is waiting), the game ends itself with SIGABRT, so Android
+  records every thread's stack and the launcher shows it as a crash report; no computer needed.
+  Freezes during play are described in
+  [CRASH_INVESTIGATION.md](docs/android/CRASH_INVESTIGATION.md#freezes).
+  `gta4_freeze_watchdog`, `gta4_freeze_watchdog_seconds`. `aa58cb3`.
+- The freeze instructions no longer use `debuggerd -b`, which needs root; on the debuggable
+  preview build `run-as ... kill -ABRT` records the same stacks. `893cbda`.
+
 ## 0.5.9.4 (2026-12-13)
 
 The first release of this fork, focused on one bug: on 0.5.9.3 the game crashed every 6 to 30

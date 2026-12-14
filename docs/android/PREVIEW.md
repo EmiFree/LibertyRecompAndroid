@@ -83,8 +83,13 @@ adb pull /sdcard/Android/data/com.libertyrecomp.preview/files/debug_logs ~/Liber
 adb pull /sdcard/Android/data/com.libertyrecomp.preview/files/crash_reports ~/LibertyLogs
 ```
 
-**If the game freezes**, don't close it. Find the game's process ID (the second column of the
-line that ends in `com.libertyrecomp.preview:game`):
+**If the image stops**, builds from `aa58cb3` on handle it themselves: after 20 seconds
+without a new frame (60 if the game is waiting rather than busy) they end the game with SIGABRT,
+and Liberty Preview shows the crash report the next time it opens. Send `crash_reports` then.
+
+**If the game hangs while still drawing** (a loading screen that never ends, for example), the
+watchdog does not see it. Don't close the game. Find its process ID (the second column of the line
+that ends in `com.libertyrecomp.preview:game`):
 
 ```bash
 adb shell ps -A | grep -i liberty
