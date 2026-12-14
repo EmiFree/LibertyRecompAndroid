@@ -419,6 +419,7 @@ elseif(ANDROID)
         src/android/android_frame_wait_hook.cpp
         src/android/android_stale_object_guard.cpp
         src/android/android_collision_task_sync.cpp
+        src/android/android_freeze_watchdog.cpp
         src/android/android_thread_pinning.cpp
         src/android/android_power.cpp)
     # The launcher's installer: the same source inspection and installation
