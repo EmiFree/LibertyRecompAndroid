@@ -7,9 +7,11 @@
 // pointer chain no longer leads to mapped memory, take the title's own
 // no-object path rather than fault.
 #include <android/log.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 
 #include <rex/cvar.h>
 #include <rex/runtime.h>
@@ -22,9 +24,19 @@ REXCVAR_DEFINE_BOOL(gta4_stale_object_guard, true, "GTA IV/Stability",
                     "instance's child table as the instance itself (sub_8297CE78 and six "
                     "other readers), instead of crashing");
 
+REXCVAR_DEFINE_BOOL(gta4_composite_manifold_fix, true, "GTA IV/Stability",
+                    "When a contact is added to a composite manifold, give back its children but "
+                    "not the manifold itself, which stays in use (sub_8296E288)");
+
+// The number of main physics steps so far (android_collision_task_sync.cpp).
+extern "C" uint32_t GTA4_PhysicsStep();
+
 namespace {
 
 std::atomic<uint64_t> g_stale_objects{0};
+
+// Diagnostic build: log far more than the first 32 events.
+bool LogThis(uint64_t count) { return count <= 4000 || !(count % 1024); }
 
 // Recently confirmed readable 4 KB pages (and whether they are writable too),
 // valid while their heap's access epoch is unchanged (it reads 0 during a
@@ -127,11 +139,12 @@ static bool GuardedMatrixCopy(PPCContext& ctx, uint8_t* base, uint32_t object_of
   }
   if (valid) return true;
   const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
-  if (count <= 32 || !(count % 1024)) {
+  if (LogThis(count)) {
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                        "stale-object-guard: #%llu %s owner=%08X object=%08X link=%08X "
+                        "stale-object-guard: #%llu step=%u tid=%d %s owner=%08X object=%08X link=%08X "
                         "failed=%s out=%08X",
-                        static_cast<unsigned long long>(count), name, owner, object, link, stage,
+                        static_cast<unsigned long long>(count), GTA4_PhysicsStep(), gettid(),
+                        name, owner, object, link, stage,
                         out);
   }
   if (Readable(out, 64)) {
@@ -189,12 +202,13 @@ extern "C" bool GTA4_StaleChildGuard(uint32_t child) {
   const char* reason = ChildProblem(child, &entries);
   if (!reason) return true;
   const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
-  if (count <= 32 || !(count % 1024)) {
+  if (LogThis(count)) {
     const uint32_t word0 = Readable(child, 4) ? LoadU32(child) : 0;
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                        "stale-object-guard: #%llu child-table child=%08X reason=%s word0=%08X "
+                        "stale-object-guard: #%llu step=%u tid=%d child-table child=%08X reason=%s word0=%08X "
                         "entries=%d",
-                        static_cast<unsigned long long>(count), child, reason, word0, entries);
+                        static_cast<unsigned long long>(count), GTA4_PhysicsStep(), gettid(),
+                        child, reason, word0, entries);
   }
   return false;
 }
@@ -266,10 +280,11 @@ extern "C" void sub_82477E30(PPCContext& ctx, uint8_t* base) {
   if (!REXCVAR_GET(gta4_stale_object_guard) || !Readable(child + 52, 8)) {
     if (REXCVAR_GET(gta4_stale_object_guard)) {
       const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
-      if (count <= 32 || !(count % 1024)) {
+      if (LogThis(count)) {
         __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                            "stale-object-guard: #%llu sub_82477E30 child=%08X",
-                            static_cast<unsigned long long>(count), child);
+                            "stale-object-guard: #%llu step=%u tid=%d sub_82477E30 child=%08X",
+                            static_cast<unsigned long long>(count), GTA4_PhysicsStep(), gettid(),
+                        child);
       }
       return;
     }
@@ -279,10 +294,11 @@ extern "C" void sub_82477E30(PPCContext& ctx, uint8_t* base) {
   uint32_t where = 0;
   if (const char* reason = ContactChildProblem(child, &where)) {
     const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (count <= 32 || !(count % 1024)) {
+    if (LogThis(count)) {
       __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                          "stale-object-guard: #%llu sub_82477E30 child=%08X reason=%s at=%08X",
-                          static_cast<unsigned long long>(count), child, reason, where);
+                          "stale-object-guard: #%llu step=%u tid=%d sub_82477E30 child=%08X reason=%s at=%08X",
+                          static_cast<unsigned long long>(count), GTA4_PhysicsStep(), gettid(),
+                        child, reason, where);
     }
     return;
   }
@@ -337,16 +353,59 @@ bool OnFreeStack(uint32_t pool, uint32_t entity) {
   return false;
 }
 
+// The last allocations and releases, so that a bad one can be shown with the
+// history of its entity. sub_82998860 also has an inlined release, which does
+// not pass through here.
+struct PoolEvent {
+  uint32_t step = 0;
+  int32_t tid = 0;
+  uint32_t entity = 0;
+  uint32_t caller = 0;
+  char operation = 0;  // 'A' allocated, 'R' released, 'C' released as a child
+};
+constexpr uint32_t kPoolEvents = 16384;
+PoolEvent g_pool_events[kPoolEvents];
+uint32_t g_pool_event_next = 0;
+std::mutex g_pool_event_mutex;
+std::atomic<uint32_t> g_pool_history_dumps{0};
+
+void RecordPool(char operation, uint32_t entity, uint32_t caller) {
+  std::lock_guard<std::mutex> lock(g_pool_event_mutex);
+  g_pool_events[g_pool_event_next++ % kPoolEvents] = {GTA4_PhysicsStep(), gettid(), entity, caller,
+                                                      operation};
+}
+
+// Logs the newest events of `entity`, newest first.
+void DumpPoolHistory(uint32_t entity) {
+  if (g_pool_history_dumps.fetch_add(1, std::memory_order_relaxed) >= 200) return;
+  PoolEvent found[8];
+  int count = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_pool_event_mutex);
+    for (uint32_t back = 1; back <= kPoolEvents && back <= g_pool_event_next && count < 8; ++back) {
+      const PoolEvent& event = g_pool_events[(g_pool_event_next - back) % kPoolEvents];
+      if (event.entity == entity) found[count++] = event;
+    }
+  }
+  for (int i = 0; i < count; ++i) {
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                        "pool-history: entity=%08X -%d %c step=%u tid=%d caller=%08X", entity, i,
+                        found[i].operation, found[i].step, found[i].tid, found[i].caller);
+  }
+}
+
 void LogPool(const char* operation, const char* reason, uint32_t pool, uint32_t entity,
              uint32_t caller) {
   const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
-  if (count <= 32 || !(count % 1024)) {
+  if (LogThis(count)) {
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
-                        "stale-object-guard: #%llu pool-%s pool=%08X entity=%08X reason=%s "
+                        "stale-object-guard: #%llu step=%u tid=%d pool-%s pool=%08X entity=%08X reason=%s "
                         "caller=%08X",
-                        static_cast<unsigned long long>(count), operation, pool, entity, reason,
+                        static_cast<unsigned long long>(count), GTA4_PhysicsStep(), gettid(),
+                        operation, pool, entity, reason,
                         caller);
   }
+  DumpPoolHistory(entity);
 }
 
 // Holds the pool's critical section, as sub_8285FF50/sub_8285FFA0 do: only
@@ -405,6 +464,7 @@ extern "C" void sub_8296DA90(PPCContext& ctx, uint8_t* base) {
       LogPool("release", "already-free", pool, entity, caller);
       return;
     }
+    RecordPool('R', entity, caller);
     __imp__sub_8296DA90(ctx, base);
     return;
   }
@@ -412,6 +472,12 @@ extern "C" void sub_8296DA90(PPCContext& ctx, uint8_t* base) {
     LogPool("release", "child-count", pool, entity, caller);
     StoreU32(instance + kInstanceChildCountOffset, 0);
     return;
+  }
+  // Slot 0 is the instance itself (see sub_8296E288 below).
+  if (REXCVAR_GET(gta4_composite_manifold_fix) &&
+      LoadU32(instance + kInstanceChildTableOffset) != instance) {
+    LogPool("release", "slot0-restored", pool, entity, caller);
+    StoreU32(instance + kInstanceChildTableOffset, instance);
   }
   // Keep only children whose entities can go back: live, not already free,
   // not listed twice.
@@ -437,11 +503,12 @@ extern "C" void sub_8296DA90(PPCContext& ctx, uint8_t* base) {
     }
     StoreU32(instance + kInstanceChildTableOffset + uint32_t(kept) * 4, child);
     ++kept;
+    RecordPool('C', child_entity, caller);
   }
   if (kept != children) StoreU32(instance + kInstanceChildCountOffset, uint32_t(kept));
   // With nothing left the title would give back nothing and zero the count,
-  // as just done; with a count of 0 the original would give back the entity
-  // itself instead, which it never does for an entity that had children.
+  // as just done; with a count of 0 the original would push the entity itself,
+  // which is slot 0 of its own table and was just checked in the loop.
   if (kept) __imp__sub_8296DA90(ctx, base);
 }
 
@@ -467,4 +534,74 @@ extern "C" void sub_82952FD8(PPCContext& ctx, uint8_t* base) {
   // The original takes the (recursive) lock again and pops the cleaned stack;
   // its result in r3 survives the unlock.
   __imp__sub_82952FD8(ctx, base);
+  if (ctx.r3.u32) RecordPool('A', ctx.r3.u32 - kEntityInstanceOffset, caller);
+}
+
+// --- Adding a contact to a composite manifold -------------------------------
+// The child table of a composite manifold starts with the manifold itself:
+// sub_829569E0 stores a new instance in its own slot 0 (count 1) in one case,
+// and the two builders (sub_829C06A0, sub_82998860) put it there
+// again each time they rebuild the table; the real children start at slot 1.
+// Giving back the whole table is therefore right when a pair ends, but
+// sub_8296E288(instance r3, contact r4) does the same before it adds a contact
+// to an instance with a count above 1, and goes on using the instance. Its
+// entity is then on the free stack while the pair still owns it: the next
+// allocation hands it out again, possibly to the same pair as its own child
+// (a table that lists it twice, seen in every frame on 2026-12-22 at 12:45:38,
+// caller 8296E2BC), and two owners overwrite each other's contacts.
+//
+// Here the instance keeps its entity: slots 1.. are given back and the count
+// is zeroed, the state the title leaves behind too.
+//
+// An instance with a count of 1 takes contacts without a release. The third
+// one (+128 + 2*176 = 480..655) overwrites slot 0 at +648 with the two
+// halfwords at contact+168, small integers, which the release of the pair would
+// then push onto the free stack. The count stays 1 (sub_82477EF0 treats 1 and
+// 0 differently) and sub_8296DA90 above restores slot 0 before it reads it.
+namespace {
+constexpr uint32_t kPoolOwnerAddress = 0x831CD9C0;  // lis -31971, -9792; the pool at +12
+std::atomic<uint64_t> g_composite_contacts{0};
+}  // namespace
+
+extern "C" void sub_8296E288(PPCContext& ctx, uint8_t* base) {
+  const uint32_t instance = ctx.r3.u32;
+  const int32_t children = Readable(instance + kInstanceChildCountOffset, 4)
+                               ? int32_t(LoadU32(instance + kInstanceChildCountOffset))
+                               : 0;
+  if (children <= 1 || children > kInstanceMaxChildren) {
+    __imp__sub_8296E288(ctx, base);
+    return;
+  }
+  const bool fix = REXCVAR_GET(gta4_composite_manifold_fix);
+  const uint64_t count = g_composite_contacts.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (LogThis(count)) {
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                        "composite-contact: #%llu step=%u tid=%d instance=%08X children=%d "
+                        "slot0=%08X slot1=%08X contacts=%d caller=%08X fix=%d",
+                        static_cast<unsigned long long>(count), GTA4_PhysicsStep(), gettid(),
+                        instance, children, LoadU32(instance + kInstanceChildTableOffset),
+                        LoadU32(instance + kInstanceChildTableOffset + 4),
+                        int32_t(LoadU32(instance + kChildEntryCountOffset)), uint32_t(ctx.lr),
+                        int(fix));
+  }
+  const uint32_t owner = fix && Readable(kPoolOwnerAddress, 4) ? LoadU32(kPoolOwnerAddress) : 0;
+  const uint32_t pool = owner && Readable(owner + 12, 4) ? LoadU32(owner + 12) : 0;
+  if (pool) {
+    const uint64_t r3 = ctx.r3.u64;
+    const uint64_t r4 = ctx.r4.u64;
+    const auto lr = ctx.lr;
+    for (int32_t i = 1; i < children; ++i) {
+      const uint32_t child = LoadU32(instance + kInstanceChildTableOffset + uint32_t(i) * 4);
+      if (child == instance) continue;
+      ctx.r3.u64 = pool;
+      ctx.r4.u64 = child - kEntityInstanceOffset;
+      ctx.lr = 0x8296E2BC;  // where the title's own release returns to
+      sub_8296DA90(ctx, base);
+    }
+    StoreU32(instance + kInstanceChildCountOffset, 0);
+    ctx.r3.u64 = r3;
+    ctx.r4.u64 = r4;
+    ctx.lr = lr;
+  }
+  __imp__sub_8296E288(ctx, base);
 }

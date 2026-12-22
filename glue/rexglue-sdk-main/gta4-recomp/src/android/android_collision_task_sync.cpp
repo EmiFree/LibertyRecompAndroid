@@ -46,6 +46,7 @@ constexpr auto kMaxWait = std::chrono::milliseconds(200);
 std::atomic<int32_t> g_pending{0};
 std::atomic<uint64_t> g_events{0};
 std::atomic<bool> g_disabled{false};
+std::atomic<uint32_t> g_physics_steps{0};
 
 bool SyncOn() {
   return REXCVAR_GET(gta4_collision_task_sync) && !g_disabled.load(std::memory_order_relaxed);
@@ -89,6 +90,9 @@ void WaitForCollisionTasks(const char* where) {
 
 }  // namespace
 
+// Main physics steps so far, for the log lines of the object guards.
+extern "C" uint32_t GTA4_PhysicsStep() { return g_physics_steps.load(std::memory_order_relaxed); }
+
 // Queues the collision tasks.
 extern "C" void sub_82954C48(PPCContext& ctx, uint8_t* base) {
   if (!SyncOn()) {
@@ -126,6 +130,7 @@ extern "C" void sub_8285D170(PPCContext& ctx, uint8_t* base) {
 
 // The main thread's physics step, which works on the same manifolds.
 extern "C" void sub_82955F60(PPCContext& ctx, uint8_t* base) {
+  g_physics_steps.fetch_add(1, std::memory_order_relaxed);
   if (SyncOn()) {
     WaitForCollisionTasks("the main physics step started");
   }
