@@ -131,12 +131,80 @@ extern "C" void sub_8285D170(PPCContext& ctx, uint8_t* base) {
   }
 }
 
+REXCVAR_DEFINE_BOOL(gta4_step_timing_log, true, "GTA IV/Stability",
+                    "Diagnostic: log gaps of 100 ms or more between main physics steps (the "
+                    "game halting for a moment) and a timing summary every 5 s");
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+double Ms(Clock::duration d) {
+  return std::chrono::duration<double, std::milli>(d).count();
+}
+
+// Main thread only (sub_82955F60 runs there).
+struct StepTiming {
+  Clock::time_point last_start{};
+  double last_step_ms = 0, last_wait_ms = 0, last_watch_ms = 0;
+  // The current summary window.
+  Clock::time_point window_start{};
+  uint32_t steps = 0, gaps_50 = 0, gaps_100 = 0;
+  double max_gap_ms = 0, max_step_ms = 0, sum_gap_ms = 0;
+  uint64_t hitches = 0;
+};
+StepTiming g_timing;
+
+}  // namespace
+
 // The main thread's physics step, which works on the same manifolds.
 extern "C" void sub_82955F60(PPCContext& ctx, uint8_t* base) {
   g_physics_steps.fetch_add(1, std::memory_order_relaxed);
+  const bool timing = REXCVAR_GET(gta4_step_timing_log);
+  const auto start = Clock::now();
+  if (timing && g_timing.last_start != Clock::time_point{}) {
+    const double gap = Ms(start - g_timing.last_start);
+    StepTiming& t = g_timing;
+    ++t.steps;
+    t.sum_gap_ms += gap;
+    if (gap > t.max_gap_ms) t.max_gap_ms = gap;
+    if (gap >= 50) ++t.gaps_50;
+    // 100 ms to 5 s: a halt in play. Longer is a pause, the background or a load.
+    if (gap >= 100 && gap < 5000) {
+      ++t.gaps_100;
+      if (++t.hitches <= 3000) {
+        __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                            "hitch: step=%u gap=%.1f ms between physics steps; the previous "
+                            "step took %.1f ms (collision wait %.1f ms, diagnostics %.1f ms), so "
+                            "%.1f ms were spent outside the physics step",
+                            GTA4_PhysicsStep(), gap, t.last_step_ms, t.last_wait_ms,
+                            t.last_watch_ms, gap - t.last_step_ms);
+      }
+    }
+    if (t.window_start == Clock::time_point{}) t.window_start = start;
+    if (start - t.window_start >= std::chrono::seconds(5)) {
+      __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                          "step-timing: %u steps in %.1f s avg-gap=%.1f ms max-gap=%.1f ms "
+                          "gaps>=50ms=%u gaps>=100ms=%u max-step=%.1f ms",
+                          t.steps, Ms(start - t.window_start) / 1000.0,
+                          t.steps ? t.sum_gap_ms / t.steps : 0.0, t.max_gap_ms, t.gaps_50,
+                          t.gaps_100, t.max_step_ms);
+      t.window_start = start;
+      t.steps = t.gaps_50 = t.gaps_100 = 0;
+      t.max_gap_ms = t.max_step_ms = t.sum_gap_ms = 0;
+    }
+  }
+  g_timing.last_start = start;
   if (SyncOn()) {
     WaitForCollisionTasks("the main physics step started");
   }
+  const auto waited = Clock::now();
   __imp__sub_82955F60(ctx, base);
+  const auto stepped = Clock::now();
   GTA4_StaleObjectWatchStep();
+  const auto end = Clock::now();
+  g_timing.last_wait_ms = Ms(waited - start);
+  g_timing.last_step_ms = Ms(end - start);
+  g_timing.last_watch_ms = Ms(end - stepped);
+  if (g_timing.last_step_ms > g_timing.max_step_ms) g_timing.max_step_ms = g_timing.last_step_ms;
 }

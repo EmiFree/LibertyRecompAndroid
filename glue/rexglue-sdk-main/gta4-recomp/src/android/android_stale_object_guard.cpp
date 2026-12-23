@@ -264,6 +264,8 @@ struct PlayerTrack {
   float fall_start_z = NAN;  // the z where the current descent began
   bool falling = false;
   uint32_t steps = 0;
+  float step[3] = {};  // the previous step's move
+  uint32_t snaps = 0;  // SNAPBACK and STALL lines so far
 };
 PlayerTrack g_player;
 
@@ -340,6 +342,28 @@ void TrackPlayer() {
     g_player.falling = false;
     g_player.fall_start_z = NAN;
   }
+  // Rubber-banding: a move that reverses the previous step's direction, or a
+  // vehicle that moved and then stood still for one step. Between 0.2 m and
+  // the jump limit, so that standing still and real jumps are left out.
+  const float prev = std::sqrt(g_player.step[0] * g_player.step[0] +
+                               g_player.step[1] * g_player.step[1] +
+                               g_player.step[2] * g_player.step[2]);
+  if (g_player.snaps < 2000 && prev >= 0.2f) {
+    const float dot = dx * g_player.step[0] + dy * g_player.step[1] + dz * g_player.step[2];
+    if (moved >= 0.2f && moved < (vehicle ? 15.0f : 5.0f) && dot < -0.5f * moved * prev) {
+      ++g_player.snaps;
+      snprintf(detail, sizeof(detail), " moved %.2f m against the previous step's %.2f m", moved,
+               prev);
+      log("SNAPBACK", detail);
+    } else if (vehicle && prev >= 0.3f && moved < 0.02f) {
+      ++g_player.snaps;
+      snprintf(detail, sizeof(detail), " vehicle stood still after a step of %.2f m", prev);
+      log("STALL", detail);
+    }
+  }
+  g_player.step[0] = dx;
+  g_player.step[1] = dy;
+  g_player.step[2] = dz;
   if (!(g_player.steps % 100)) log("status", "");
   g_player.vehicle = vehicle;
   g_player.health = health;
