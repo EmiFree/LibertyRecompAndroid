@@ -10,7 +10,11 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <bit>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <mutex>
 
 #include <rex/cvar.h>
@@ -27,6 +31,11 @@ REXCVAR_DEFINE_BOOL(gta4_stale_object_guard, true, "GTA IV/Stability",
 REXCVAR_DEFINE_BOOL(gta4_composite_manifold_fix, true, "GTA IV/Stability",
                     "When a contact is added to a composite manifold, give back its children but "
                     "not the manifold itself, which stays in use (sub_8296E288)");
+
+REXCVAR_DEFINE_BOOL(gta4_matrix_guard_keep_object, false, "GTA IV/Stability",
+                    "When sub_8296E480 or sub_8296E310 find the object readable but its link "
+                    "chain broken, give back the object's own world matrix (the title's result "
+                    "for a non-skeleton object) instead of the no-object identity at 0,0,0");
 
 // The number of main physics steps so far (android_collision_task_sync.cpp).
 extern "C" uint32_t GTA4_PhysicsStep();
@@ -116,6 +125,272 @@ void StoreU32(uint32_t address, uint32_t value) {
 // table_offset read for the skeleton query. Returns false (after writing the
 // title's no-object identity) when that chain no longer leads to mapped
 // memory; true when the original should run.
+namespace {
+
+// Vtables of the vehicle classes (input/context_touch_context.cpp).
+const char* VehicleClass(uint32_t vtable) {
+  switch (vtable) {
+    case 0x82041D8C: return "automobile";
+    case 0x8204205C: return "bike";
+    case 0x8204356C: return "boat";
+    case 0x8200B8D4: return "heli";
+    default: return nullptr;
+  }
+}
+
+float LoadF32(uint32_t address) { return std::bit_cast<float>(LoadU32(address)); }
+
+// The translation row of the matrix at `matrix` (rows of 16 bytes, row 3).
+bool MatrixPosition(uint32_t matrix, float xyz[3]) {
+  if (!Readable(matrix, 64)) return false;
+  for (int i = 0; i < 3; ++i) xyz[i] = LoadF32(matrix + 48 + uint32_t(i) * 4);
+  return true;
+}
+
+// An entity's position as sub_822343C0 picks it: its matrix (entity+32) row 3,
+// or the inline position at +16 when it has no matrix (gta4_sony_feedback.cpp).
+bool EntityPosition(uint32_t entity, float xyz[3]) {
+  if (!entity || !Readable(entity, 48)) return false;
+  const uint32_t matrix = LoadU32(entity + 32);
+  uint32_t position = entity + 16;
+  if (matrix) {
+    if (!Readable(matrix, 64)) return false;
+    position = matrix + 48;
+  }
+  for (int i = 0; i < 3; ++i) {
+    xyz[i] = LoadF32(position + uint32_t(i) * 4);
+    if (!std::isfinite(xyz[i])) return false;
+  }
+  return true;
+}
+
+// The local player's ped (gta4_input_hooks.cpp), or 0.
+constexpr uint32_t kCurrentPlayerIndexAddress = 0x82A98778;
+constexpr uint32_t kPlayerInfoTableAddress = 0x82C01C70;
+constexpr uint32_t kPlayerInfoPedOffset = 1400;
+constexpr uint32_t kPedHealthOffset = 484;  // float (input/context_touch_context.cpp)
+constexpr uint32_t kPedVehicleFlagsOffset = 572;
+constexpr uint32_t kPedVehicleOffset = 2688;
+constexpr uint32_t kPedInVehicleFlag = 0x20000000;
+
+uint32_t PlayerPed() {
+  if (!Readable(kCurrentPlayerIndexAddress, 4)) return 0;
+  const uint32_t index = LoadU32(kCurrentPlayerIndexAddress);
+  if (index >= 4 || !Readable(kPlayerInfoTableAddress + index * 4, 4)) return 0;
+  const uint32_t info = LoadU32(kPlayerInfoTableAddress + index * 4);
+  if (!info || !Readable(info + kPlayerInfoPedOffset, 4)) return 0;
+  const uint32_t ped = LoadU32(info + kPlayerInfoPedOffset);
+  return ped && Readable(ped, kPedVehicleOffset + 4) ? ped : 0;
+}
+
+float DistanceToPlayer(const float xyz[3]) {
+  float player[3];
+  if (!EntityPosition(PlayerPed(), player)) return NAN;
+  const float dx = xyz[0] - player[0], dy = xyz[1] - player[1], dz = xyz[2] - player[2];
+  return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// Looks for the game entity behind a guard hit: the owner itself, or a word of
+// the owner or of the object that points to something with a vehicle vtable.
+// `where` names the place, for the log, so the layout can be learned from it.
+uint32_t FindVehicle(uint32_t owner, uint32_t object, const char** cls, char* where,
+                     size_t where_size) {
+  auto check = [&](uint32_t candidate) -> const char* {
+    if (!candidate || (candidate & 3) || !Readable(candidate, 4)) return nullptr;
+    return VehicleClass(LoadU32(candidate));
+  };
+  if ((*cls = check(owner))) {
+    snprintf(where, where_size, "owner");
+    return owner;
+  }
+  const struct { uint32_t base; const char* name; uint32_t bytes; } scans[] = {
+      {owner, "owner", 256}, {object, "object", 256}};
+  for (const auto& scan : scans) {
+    if (!scan.base || !Readable(scan.base, scan.bytes)) continue;
+    for (uint32_t offset = 0; offset < scan.bytes; offset += 4) {
+      const uint32_t candidate = LoadU32(scan.base + offset);
+      if ((*cls = check(candidate))) {
+        snprintf(where, where_size, "%s+%u", scan.name, offset);
+        return candidate;
+      }
+    }
+  }
+  *cls = "unknown";
+  snprintf(where, where_size, "-");
+  return 0;
+}
+
+// Objects that hit the matrix guard, followed for a while afterwards so that
+// a jump or an explosion of the same object can be told from the log.
+struct WatchedObject {
+  uint32_t object = 0;
+  uint32_t vehicle = 0;  // the vehicle found behind it, or 0
+  uint32_t vtable = 0;
+  uint32_t hit = 0;  // the guard event's number
+  uint32_t steps_left = 0;
+  uint32_t steps = 0;
+  float last[3] = {};
+};
+constexpr uint32_t kWatchSteps = 600;  // about 30 s of physics steps
+WatchedObject g_watched[8];
+std::mutex g_watch_mutex;
+
+void Watch(uint32_t object, uint32_t vehicle, uint64_t hit) {
+  float xyz[3];
+  if (!Readable(object, 80) || !MatrixPosition(object + 16, xyz)) return;
+  std::lock_guard<std::mutex> lock(g_watch_mutex);
+  WatchedObject* slot = nullptr;
+  for (auto& watched : g_watched) {
+    if (watched.object == object) return;  // already followed
+    if (!slot && !watched.steps_left) slot = &watched;
+  }
+  if (!slot) return;
+  *slot = {object, vehicle, LoadU32(object), uint32_t(hit), kWatchSteps, 0,
+           {xyz[0], xyz[1], xyz[2]}};
+}
+
+}  // namespace
+
+namespace {
+
+// The local player, followed every physics step: health changes, jumps,
+// falls, getting in and out of vehicles, and a status line every 100 steps
+// (about 5 s), so that something seen in the game can be found in the log.
+struct PlayerTrack {
+  uint32_t ped = 0;
+  uint32_t vehicle = 0;
+  float health = NAN;
+  float pos[3] = {};
+  float fall_start_z = NAN;  // the z where the current descent began
+  bool falling = false;
+  uint32_t steps = 0;
+};
+PlayerTrack g_player;
+
+void TrackPlayer() {
+  const uint32_t ped = PlayerPed();
+  float pos[3];
+  if (!ped || !EntityPosition(ped, pos)) {
+    if (g_player.ped) {
+      __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "player: step=%u no ped",
+                          GTA4_PhysicsStep());
+    }
+    g_player = {};
+    return;
+  }
+  const float health = LoadF32(ped + kPedHealthOffset);
+  const uint32_t vehicle = (LoadU32(ped + kPedVehicleFlagsOffset) & kPedInVehicleFlag)
+                               ? LoadU32(ped + kPedVehicleOffset)
+                               : 0;
+  const uint32_t vehicle_vtable = vehicle && Readable(vehicle, 4) ? LoadU32(vehicle) : 0;
+  const char* vehicle_class = vehicle ? VehicleClass(vehicle_vtable) : "none";
+  if (!vehicle_class) vehicle_class = "other";
+  const uint32_t step = GTA4_PhysicsStep();
+  auto log = [&](const char* what, const char* detail) {
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                        "player: step=%u %s%s ped=%08X pos=%.2f,%.2f,%.2f health=%.1f "
+                        "vehicle=%08X (%s)",
+                        step, what, detail, ped, pos[0], pos[1], pos[2], health, vehicle,
+                        vehicle_class);
+  };
+  if (ped != g_player.ped) {
+    log("new ped", "");
+    g_player = {};
+    g_player.ped = ped;
+    g_player.vehicle = vehicle;
+    g_player.health = health;
+    std::memcpy(g_player.pos, pos, sizeof(pos));
+    return;
+  }
+  ++g_player.steps;
+  char detail[96];
+  const float dx = pos[0] - g_player.pos[0], dy = pos[1] - g_player.pos[1],
+              dz = pos[2] - g_player.pos[2];
+  const float moved = std::sqrt(dx * dx + dy * dy + dz * dz);
+  if (std::isfinite(health) && std::isfinite(g_player.health) &&
+      std::fabs(health - g_player.health) >= 1.0f) {
+    snprintf(detail, sizeof(detail), " %.1f -> %.1f", g_player.health, health);
+    log("health", detail);
+  }
+  if (vehicle != g_player.vehicle) {
+    snprintf(detail, sizeof(detail), " from %08X", g_player.vehicle);
+    log(vehicle ? "entered vehicle" : "left vehicle", detail);
+  }
+  // A move of 5 m or more in one step on foot (at 20 steps a second that is
+  // 100 m/s) or 15 m in a vehicle is a jump, not walking or driving.
+  if (moved >= (vehicle ? 15.0f : 5.0f)) {
+    snprintf(detail, sizeof(detail), " %.2f m from %.2f,%.2f,%.2f", moved, g_player.pos[0],
+             g_player.pos[1], g_player.pos[2]);
+    log("JUMP", detail);
+  }
+  // Falls: z going down; reported once it has dropped 3 m, and when it stops.
+  if (dz < -0.05f) {
+    if (!std::isfinite(g_player.fall_start_z)) g_player.fall_start_z = g_player.pos[2];
+    if (!g_player.falling && g_player.fall_start_z - pos[2] >= 3.0f && !vehicle) {
+      g_player.falling = true;
+      snprintf(detail, sizeof(detail), " from z=%.2f", g_player.fall_start_z);
+      log("falling", detail);
+    }
+  } else if (dz >= -0.01f) {
+    if (g_player.falling) {
+      snprintf(detail, sizeof(detail), " %.2f m from z=%.2f", g_player.fall_start_z - pos[2],
+               g_player.fall_start_z);
+      log("landed", detail);
+    }
+    g_player.falling = false;
+    g_player.fall_start_z = NAN;
+  }
+  if (!(g_player.steps % 100)) log("status", "");
+  g_player.vehicle = vehicle;
+  g_player.health = health;
+  std::memcpy(g_player.pos, pos, sizeof(pos));
+}
+
+}  // namespace
+
+REXCVAR_DEFINE_BOOL(gta4_player_track_log, true, "GTA IV/Stability",
+                    "Diagnostic: log the player's health changes, jumps, falls, vehicle changes "
+                    "and a status line every 100 physics steps");
+
+// Called after each main physics step (android_collision_task_sync.cpp).
+extern "C" void GTA4_StaleObjectWatchStep() {
+  if (REXCVAR_GET(gta4_player_track_log)) TrackPlayer();
+  std::lock_guard<std::mutex> lock(g_watch_mutex);
+  for (auto& watched : g_watched) {
+    if (!watched.steps_left) continue;
+    --watched.steps_left;
+    ++watched.steps;
+    float xyz[3];
+    const bool readable = Readable(watched.object, 80);
+    const uint32_t vtable = readable ? LoadU32(watched.object) : 0;
+    if (!readable || vtable != watched.vtable || !MatrixPosition(watched.object + 16, xyz)) {
+      __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                          "matrix-watch: hit #%u object=%08X +%u steps %s (vtable %08X -> %08X); "
+                          "watch ends",
+                          watched.hit, watched.object, watched.steps,
+                          readable ? "changed class" : "unmapped", watched.vtable, vtable);
+      watched.steps_left = 0;
+      continue;
+    }
+    const float dx = xyz[0] - watched.last[0], dy = xyz[1] - watched.last[1],
+                dz = xyz[2] - watched.last[2];
+    const float moved = std::sqrt(dx * dx + dy * dy + dz * dz);
+    // Every 20 steps (about a second), at once on a move of 4 m or more in one
+    // step (80 m/s at 20 steps a second), and at the end.
+    if (moved >= 4.0f || !(watched.steps % 20) || !watched.steps_left) {
+      float vehicle_pos[3] = {NAN, NAN, NAN};
+      if (watched.vehicle) EntityPosition(watched.vehicle, vehicle_pos);
+      __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                          "matrix-watch: hit #%u object=%08X +%u steps pos=%.2f,%.2f,%.2f "
+                          "moved=%.2f player-dist=%.1f vehicle=%08X vehicle-pos=%.2f,%.2f,%.2f%s",
+                          watched.hit, watched.object, watched.steps, xyz[0], xyz[1], xyz[2],
+                          moved, DistanceToPlayer(xyz), watched.vehicle, vehicle_pos[0],
+                          vehicle_pos[1], vehicle_pos[2], moved >= 4.0f ? " JUMP" : "");
+    }
+    std::memcpy(watched.last, xyz, sizeof(xyz));  // `moved` is per step
+  }
+}
+
 static bool GuardedMatrixCopy(PPCContext& ctx, uint8_t* base, uint32_t object_offset,
                        uint32_t table_offset, const char* name) {
   if (!REXCVAR_GET(gta4_stale_object_guard)) return true;
@@ -139,6 +414,11 @@ static bool GuardedMatrixCopy(PPCContext& ctx, uint8_t* base, uint32_t object_of
   }
   if (valid) return true;
   const uint64_t count = g_stale_objects.fetch_add(1, std::memory_order_relaxed) + 1;
+  // The object is still there and only its link chain is broken: the title
+  // would have copied its matrix before following the link.
+  const bool object_readable = object && Readable(object, 80);
+  const bool keep_object =
+      object_readable && Readable(out, 64) && REXCVAR_GET(gta4_matrix_guard_keep_object);
   if (LogThis(count)) {
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
                         "stale-object-guard: #%llu step=%u tid=%d %s owner=%08X object=%08X link=%08X "
@@ -146,6 +426,36 @@ static bool GuardedMatrixCopy(PPCContext& ctx, uint8_t* base, uint32_t object_of
                         static_cast<unsigned long long>(count), GTA4_PhysicsStep(), gettid(),
                         name, owner, object, link, stage,
                         out);
+    // Who the object belongs to and where it is, for matching a guard hit
+    // with something seen in the game.
+    const char* cls = nullptr;
+    char where[24];
+    const uint32_t vehicle = FindVehicle(owner, object, &cls, where, sizeof(where));
+    const uint32_t owner_vtable = Readable(owner, 4) ? LoadU32(owner) : 0;
+    const uint32_t object_vtable = object_readable ? LoadU32(object) : 0;
+    float object_pos[3] = {NAN, NAN, NAN}, out_pos[3] = {NAN, NAN, NAN};
+    float vehicle_pos[3] = {NAN, NAN, NAN};
+    if (object_readable) MatrixPosition(object + 16, object_pos);
+    MatrixPosition(out, out_pos);  // what out held before this call
+    if (vehicle) EntityPosition(vehicle, vehicle_pos);
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                        "stale-object-guard: #%llu detail caller=%08X owner-vtable=%08X "
+                        "object-vtable=%08X entity=%08X class=%s via=%s object-pos=%.2f,%.2f,%.2f "
+                        "out-before=%.2f,%.2f,%.2f vehicle-pos=%.2f,%.2f,%.2f player-dist=%.1f "
+                        "writes=%s",
+                        static_cast<unsigned long long>(count), uint32_t(ctx.lr), owner_vtable,
+                        object_vtable, vehicle, cls, where, object_pos[0], object_pos[1],
+                        object_pos[2], out_pos[0], out_pos[1], out_pos[2], vehicle_pos[0],
+                        vehicle_pos[1], vehicle_pos[2], DistanceToPlayer(object_pos),
+                        keep_object ? "object-matrix" : "identity-at-origin");
+    if (object_readable) Watch(object, vehicle, count);
+  }
+  if (keep_object) {
+    // Both are guest memory in the same byte order: copy the 64 bytes as they
+    // are. REX_RAW_ADDR adds the host offset of the physical range, where
+    // these objects live.
+    std::memcpy(REX_RAW_ADDR(out), REX_RAW_ADDR(object + 16), 64);
+    return false;
   }
   if (Readable(out, 64)) {
     // The title's no-object path: identity rotation, zero translation, with

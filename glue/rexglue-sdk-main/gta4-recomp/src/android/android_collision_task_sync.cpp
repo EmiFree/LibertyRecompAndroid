@@ -90,6 +90,9 @@ void WaitForCollisionTasks(const char* where) {
 
 }  // namespace
 
+// Follows objects that hit the matrix guard (android_stale_object_guard.cpp).
+extern "C" void GTA4_StaleObjectWatchStep();
+
 // Main physics steps so far, for the log lines of the object guards.
 extern "C" uint32_t GTA4_PhysicsStep() { return g_physics_steps.load(std::memory_order_relaxed); }
 
@@ -135,4 +138,5 @@ extern "C" void sub_82955F60(PPCContext& ctx, uint8_t* base) {
     WaitForCollisionTasks("the main physics step started");
   }
   __imp__sub_82955F60(ctx, base);
+  GTA4_StaleObjectWatchStep();
 }
