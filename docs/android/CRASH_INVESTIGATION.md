@@ -241,6 +241,26 @@ For the pool, `reason` is `dead-entity`, `already-free` (a double release), `dea
 `duplicate-child` or `child-count`; `caller` is the guest return address, i.e. the code that gave
 the entity back.
 
+## GPU loss: a still image with the sound running
+
+On 23 December 2026 at 21:44:43 (build `af5846c`, mission meeting with Little Jacob) the image
+stopped while the sound and the fight went on. The Vulkan driver (Turnip, Mesa 26.3.0-devel,
+Adreno 650) had returned `VK_ERROR_DEVICE_LOST` (-4). The renderer then disabled itself
+(`gta4-native-recovery: could not prove secondary-frame completion`) and every later frame failed
+to publish, while the game kept running: the player lost health and died 32 seconds later. No
+object guard had fired for seven minutes. What the GPU was drawing is not known: the breadcrumb
+check ran only at the start of the next frame, which never came.
+
+Since then such a loss logs `gpu-loss:` lines with the rendering scope the GPU stopped in and its
+shaders (first 8 digits of vertex/pixel shader hash, x draws), and ends the game with a crash
+report (`gta4_native_exit_on_gpu_loss`). To try, without a new build:
+
+- `REX_VK_ROBUST=1` in `env.txt`: bounds-checked buffer access. If the losses stop, a draw reads
+  outside its buffers.
+- `--gta4_native_skip_pixel_shaders=2673E2AF,<suspect>` in `args.txt`: leave out a suspect shader.
+- `--gta4_native_gpu_breadcrumbs=true`: a marker for every indexed draw and a vertex range check
+  (`gta4-native-oob`); slower.
+
 ## Open questions and next steps
 
 0. **Do the main thread and the collision tasks overlap?** `collision-task-sync` lines in a

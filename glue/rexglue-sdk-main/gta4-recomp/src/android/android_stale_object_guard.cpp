@@ -264,8 +264,9 @@ struct PlayerTrack {
   float fall_start_z = NAN;  // the z where the current descent began
   bool falling = false;
   uint32_t steps = 0;
-  float step[3] = {};  // the previous step's move
-  uint32_t snaps = 0;  // SNAPBACK and STALL lines so far
+  float move[3] = {};      // the previous frame's move
+  uint32_t unchanged = 0;  // physics steps since the position last changed
+  uint32_t snaps = 0, stalls = 0, kicks = 0;  // lines so far
 };
 PlayerTrack g_player;
 
@@ -318,22 +319,18 @@ void TrackPlayer() {
     snprintf(detail, sizeof(detail), " from %08X", g_player.vehicle);
     log(vehicle ? "entered vehicle" : "left vehicle", detail);
   }
-  // A move of 5 m or more in one step on foot (at 20 steps a second that is
-  // 100 m/s) or 15 m in a vehicle is a jump, not walking or driving.
-  if (moved >= (vehicle ? 15.0f : 5.0f)) {
-    snprintf(detail, sizeof(detail), " %.2f m from %.2f,%.2f,%.2f", moved, g_player.pos[0],
-             g_player.pos[1], g_player.pos[2]);
-    log("JUMP", detail);
-  }
-  // Falls: z going down; reported once it has dropped 3 m, and when it stops.
-  if (dz < -0.05f) {
-    if (!std::isfinite(g_player.fall_start_z)) g_player.fall_start_z = g_player.pos[2];
-    if (!g_player.falling && g_player.fall_start_z - pos[2] >= 3.0f && !vehicle) {
-      g_player.falling = true;
-      snprintf(detail, sizeof(detail), " from z=%.2f", g_player.fall_start_z);
-      log("falling", detail);
-    }
-  } else if (dz >= -0.01f) {
+  g_player.vehicle = vehicle;
+  g_player.health = health;
+  if (!(g_player.steps % 100)) log("status", "");
+  // The title runs two physics steps a frame and moves its entities once, so
+  // every other step finds the position unchanged. Only a position that stays
+  // the same for kStillSteps steps (two frames) means standing still; all the
+  // comparisons below are between frames that moved.
+  constexpr uint32_t kStillSteps = 4;
+  const float prev = std::sqrt(g_player.move[0] * g_player.move[0] +
+                               g_player.move[1] * g_player.move[1] +
+                               g_player.move[2] * g_player.move[2]);
+  const auto end_fall = [&] {
     if (g_player.falling) {
       snprintf(detail, sizeof(detail), " %.2f m from z=%.2f", g_player.fall_start_z - pos[2],
                g_player.fall_start_z);
@@ -341,32 +338,58 @@ void TrackPlayer() {
     }
     g_player.falling = false;
     g_player.fall_start_z = NAN;
-  }
-  // Rubber-banding: a move that reverses the previous step's direction, or a
-  // vehicle that moved and then stood still for one step. Between 0.2 m and
-  // the jump limit, so that standing still and real jumps are left out.
-  const float prev = std::sqrt(g_player.step[0] * g_player.step[0] +
-                               g_player.step[1] * g_player.step[1] +
-                               g_player.step[2] * g_player.step[2]);
-  if (g_player.snaps < 2000 && prev >= 0.2f) {
-    const float dot = dx * g_player.step[0] + dy * g_player.step[1] + dz * g_player.step[2];
-    if (moved >= 0.2f && moved < (vehicle ? 15.0f : 5.0f) && dot < -0.5f * moved * prev) {
-      ++g_player.snaps;
-      snprintf(detail, sizeof(detail), " moved %.2f m against the previous step's %.2f m", moved,
-               prev);
-      log("SNAPBACK", detail);
-    } else if (vehicle && prev >= 0.3f && moved < 0.02f) {
-      ++g_player.snaps;
-      snprintf(detail, sizeof(detail), " vehicle stood still after a step of %.2f m", prev);
+  };
+  if (moved < 0.0005f) {
+    if (++g_player.unchanged != kStillSteps) return;
+    if (vehicle && prev >= 0.3f && g_player.stalls < 500) {
+      ++g_player.stalls;
+      snprintf(detail, sizeof(detail), " vehicle stopped dead after a frame of %.2f m", prev);
       log("STALL", detail);
     }
+    end_fall();
+    std::memset(g_player.move, 0, sizeof(g_player.move));
+    return;
   }
-  g_player.step[0] = dx;
-  g_player.step[1] = dy;
-  g_player.step[2] = dz;
-  if (!(g_player.steps % 100)) log("status", "");
-  g_player.vehicle = vehicle;
-  g_player.health = health;
+  g_player.unchanged = 0;
+  // 5 m or more in one frame on foot, or 15 m in a vehicle, is a jump.
+  const bool jump = moved >= (vehicle ? 15.0f : 5.0f);
+  if (jump) {
+    snprintf(detail, sizeof(detail), " %.2f m from %.2f,%.2f,%.2f", moved, g_player.pos[0],
+             g_player.pos[1], g_player.pos[2]);
+    log("JUMP", detail);
+  }
+  // Falls: z going down; reported once it has dropped 3 m, and when it stops.
+  if (dz < -0.03f && !jump) {
+    if (!std::isfinite(g_player.fall_start_z)) g_player.fall_start_z = g_player.pos[2];
+    if (!g_player.falling && g_player.fall_start_z - pos[2] >= 3.0f && !vehicle) {
+      g_player.falling = true;
+      snprintf(detail, sizeof(detail), " from z=%.2f", g_player.fall_start_z);
+      log("falling", detail);
+    }
+  } else {
+    end_fall();
+  }
+  if (!jump) {
+    // Rubber-banding: a move against the previous frame's direction.
+    const float dot = dx * g_player.move[0] + dy * g_player.move[1] + dz * g_player.move[2];
+    if (prev >= 0.2f && moved >= 0.1f && dot < -0.5f * moved * prev && g_player.snaps < 1000) {
+      ++g_player.snaps;
+      snprintf(detail, sizeof(detail), " moved %.2f m against the previous frame's %.2f m", moved,
+               prev);
+      log("SNAPBACK", detail);
+    }
+    // The car thrown up: 0.15 m a frame more climb than the frame before
+    // (about 3 m/s). Kerbs and ramps taken fast can do it too.
+    if (vehicle && dz > 0.1f && dz - g_player.move[2] > 0.15f && g_player.kicks < 1000) {
+      ++g_player.kicks;
+      snprintf(detail, sizeof(detail), " climb %.2f -> %.2f m a frame, moving %.2f m",
+               g_player.move[2], dz, moved);
+      log("KICK", detail);
+    }
+  }
+  g_player.move[0] = jump ? 0.0f : dx;
+  g_player.move[1] = jump ? 0.0f : dy;
+  g_player.move[2] = jump ? 0.0f : dz;
   std::memcpy(g_player.pos, pos, sizeof(pos));
 }
 
@@ -375,6 +398,9 @@ void TrackPlayer() {
 REXCVAR_DEFINE_BOOL(gta4_player_track_log, true, "GTA IV/Stability",
                     "Diagnostic: log the player's health changes, jumps, falls, vehicle changes "
                     "and a status line every 100 physics steps");
+
+// The player's position, for the frame timing lines (android_collision_task_sync.cpp).
+extern "C" bool GTA4_PlayerPosition(float xyz[3]) { return EntityPosition(PlayerPed(), xyz); }
 
 // Called after each main physics step (android_collision_task_sync.cpp).
 extern "C" void GTA4_StaleObjectWatchStep() {
@@ -695,7 +721,9 @@ struct PoolEvent {
   int32_t tid = 0;
   uint32_t entity = 0;
   uint32_t caller = 0;
-  char operation = 0;  // 'A' allocated, 'R' released, 'C' released as a child
+  // 'A' allocated, 'R' released, 'C' released as a child, 'X' the instance took
+  // a contact in sub_8296E288 while composite and kept its entity.
+  char operation = 0;
 };
 constexpr uint32_t kPoolEvents = 16384;
 PoolEvent g_pool_events[kPoolEvents];
@@ -712,11 +740,11 @@ void RecordPool(char operation, uint32_t entity, uint32_t caller) {
 // Logs the newest events of `entity`, newest first.
 void DumpPoolHistory(uint32_t entity) {
   if (g_pool_history_dumps.fetch_add(1, std::memory_order_relaxed) >= 200) return;
-  PoolEvent found[8];
+  PoolEvent found[16];
   int count = 0;
   {
     std::lock_guard<std::mutex> lock(g_pool_event_mutex);
-    for (uint32_t back = 1; back <= kPoolEvents && back <= g_pool_event_next && count < 8; ++back) {
+    for (uint32_t back = 1; back <= kPoolEvents && back <= g_pool_event_next && count < 16; ++back) {
       const PoolEvent& event = g_pool_events[(g_pool_event_next - back) % kPoolEvents];
       if (event.entity == entity) found[count++] = event;
     }
@@ -725,6 +753,32 @@ void DumpPoolHistory(uint32_t entity) {
     __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
                         "pool-history: entity=%08X -%d %c step=%u tid=%d caller=%08X", entity, i,
                         found[i].operation, found[i].step, found[i].tid, found[i].caller);
+  }
+}
+
+// The two objects a manifold is about (instance+52 and +56, as sub_8296E310
+// and sub_8296E480 read them): where they are and which vehicle they belong to.
+std::atomic<uint32_t> g_pair_lines{0};
+void LogPair(const char* what, uint32_t instance) {
+  if (!Readable(instance, 60) || g_pair_lines.fetch_add(1, std::memory_order_relaxed) >= 600) return;
+  for (uint32_t offset : {52u, 56u}) {
+    const uint32_t object = LoadU32(instance + offset);
+    float xyz[3] = {NAN, NAN, NAN};
+    const bool readable = object && Readable(object, 80);
+    if (readable) MatrixPosition(object + 16, xyz);
+    const char* cls = "none";
+    char where[24] = "-";
+    const uint32_t vehicle = readable ? FindVehicle(0, object, &cls, where, sizeof(where)) : 0;
+    float vehicle_pos[3] = {NAN, NAN, NAN};
+    if (vehicle) EntityPosition(vehicle, vehicle_pos);
+    __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
+                        "pair: %s instance=%08X +%u object=%08X vtable=%08X link=%08X "
+                        "pos=%.2f,%.2f,%.2f player-dist=%.1f vehicle=%08X (%s via %s) "
+                        "vehicle-pos=%.2f,%.2f,%.2f",
+                        what, instance, offset, object, readable ? LoadU32(object) : 0,
+                        readable ? LoadU32(object + 4) : 0, xyz[0], xyz[1], xyz[2],
+                        DistanceToPlayer(xyz), vehicle, cls, where, vehicle_pos[0], vehicle_pos[1],
+                        vehicle_pos[2]);
   }
 }
 
@@ -738,6 +792,7 @@ void LogPool(const char* operation, const char* reason, uint32_t pool, uint32_t 
                         static_cast<unsigned long long>(count), GTA4_PhysicsStep(), gettid(),
                         operation, pool, entity, reason,
                         caller);
+    LogPair(reason, entity + kEntityInstanceOffset);
   }
   DumpPoolHistory(entity);
 }
@@ -917,7 +972,9 @@ extern "C" void sub_8296E288(PPCContext& ctx, uint8_t* base) {
                         LoadU32(instance + kInstanceChildTableOffset + 4),
                         int32_t(LoadU32(instance + kChildEntryCountOffset)), uint32_t(ctx.lr),
                         int(fix));
+    if (count <= 40 || !(count % 20)) LogPair("composite-contact", instance);
   }
+  RecordPool('X', instance - kEntityInstanceOffset, uint32_t(ctx.lr));
   const uint32_t owner = fix && Readable(kPoolOwnerAddress, 4) ? LoadU32(kPoolOwnerAddress) : 0;
   const uint32_t pool = owner && Readable(owner + 12, 4) ? LoadU32(owner + 12) : 0;
   if (pool) {

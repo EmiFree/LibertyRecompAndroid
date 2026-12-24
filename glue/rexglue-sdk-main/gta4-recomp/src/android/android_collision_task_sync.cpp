@@ -18,11 +18,15 @@
 // round of tasks starts while some still run, it is logged and the main thread
 // waits for them (bounded) before it goes on.
 #include <android/log.h>
+#include <sys/resource.h>
 #include <time.h>
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 
 #include <rex/cvar.h>
 #include <rex/runtime.h>
@@ -92,6 +96,7 @@ void WaitForCollisionTasks(const char* where) {
 
 // Follows objects that hit the matrix guard (android_stale_object_guard.cpp).
 extern "C" void GTA4_StaleObjectWatchStep();
+extern "C" bool GTA4_PlayerPosition(float xyz[3]);
 
 // Main physics steps so far, for the log lines of the object guards.
 extern "C" uint32_t GTA4_PhysicsStep() { return g_physics_steps.load(std::memory_order_relaxed); }
@@ -155,6 +160,63 @@ struct StepTiming {
 };
 StepTiming g_timing;
 
+// What the main thread did during a gap: ran, waited, was preempted, or read
+// its memory back from storage.
+struct ThreadUse {
+  double cpu_ms = 0;
+  long waits = 0, preempted = 0, major_faults = 0;
+};
+ThreadUse CurrentThreadUse() {
+  rusage use{};
+  if (getrusage(RUSAGE_THREAD, &use)) return {};
+  return {(use.ru_utime.tv_sec + use.ru_stime.tv_sec) * 1000.0 +
+              (use.ru_utime.tv_usec + use.ru_stime.tv_usec) / 1000.0,
+          use.ru_nvcsw, use.ru_nivcsw, use.ru_majflt};
+}
+ThreadUse g_last_use;
+
+// Real time, the title's own time step (f1 of sub_82955F60, summed over the
+// frame's steps) and the player's move, frame by frame: 20 frames to a line as
+// real-ms/game-ms/cm. Uneven motion shows as a move that fits neither.
+struct FramePacing {
+  Clock::time_point frame_start{};
+  double game_ms = 0;
+  float pos[3] = {};
+  bool have_pos = false;
+  char line[512] = {};
+  size_t length = 0;
+  uint32_t frames = 0;
+};
+FramePacing g_pacing;
+
+void PaceFrame(Clock::time_point now) {
+  FramePacing& p = g_pacing;
+  float pos[3];
+  const bool have_pos = GTA4_PlayerPosition(pos);
+  if (p.frame_start != Clock::time_point{}) {
+    float cm = 0;
+    if (have_pos && p.have_pos) {
+      const float dx = pos[0] - p.pos[0], dy = pos[1] - p.pos[1], dz = pos[2] - p.pos[2];
+      cm = std::sqrt(dx * dx + dy * dy + dz * dz) * 100.0f;
+    }
+    if (p.length + 40 < sizeof(p.line)) {
+      p.length += size_t(std::snprintf(p.line + p.length, sizeof(p.line) - p.length,
+                                       " %.0f/%.1f/%.0f", Ms(now - p.frame_start), p.game_ms, cm));
+    }
+    if (++p.frames >= 20) {
+      __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp", "frames: step=%u real/game/cm%s",
+                          GTA4_PhysicsStep(), p.line);
+      p.frames = 0;
+      p.length = 0;
+      p.line[0] = 0;
+    }
+  }
+  p.frame_start = now;
+  p.game_ms = 0;
+  p.have_pos = have_pos;
+  if (have_pos) std::memcpy(p.pos, pos, sizeof(pos));
+}
+
 }  // namespace
 
 // The main thread's physics step, which works on the same manifolds.
@@ -162,6 +224,13 @@ extern "C" void sub_82955F60(PPCContext& ctx, uint8_t* base) {
   g_physics_steps.fetch_add(1, std::memory_order_relaxed);
   const bool timing = REXCVAR_GET(gta4_step_timing_log);
   const auto start = Clock::now();
+  const ThreadUse use = timing ? CurrentThreadUse() : ThreadUse{};
+  if (timing) {
+    // The steps of one frame follow each other directly.
+    const double outside = Ms(start - g_timing.last_start) - g_timing.last_step_ms;
+    if (g_timing.last_start == Clock::time_point{} || outside > 4.0) PaceFrame(start);
+    g_pacing.game_ms += ctx.f1.f64 * 1000.0;
+  }
   if (timing && g_timing.last_start != Clock::time_point{}) {
     const double gap = Ms(start - g_timing.last_start);
     StepTiming& t = g_timing;
@@ -176,9 +245,12 @@ extern "C" void sub_82955F60(PPCContext& ctx, uint8_t* base) {
         __android_log_print(ANDROID_LOG_WARN, "LibertyRecomp",
                             "hitch: step=%u gap=%.1f ms between physics steps; the previous "
                             "step took %.1f ms (collision wait %.1f ms, diagnostics %.1f ms), so "
-                            "%.1f ms were spent outside the physics step",
+                            "%.1f ms were spent outside the physics step; main thread: cpu %.1f ms, "
+                            "waits %ld, preempted %ld, major faults %ld",
                             GTA4_PhysicsStep(), gap, t.last_step_ms, t.last_wait_ms,
-                            t.last_watch_ms, gap - t.last_step_ms);
+                            t.last_watch_ms, gap - t.last_step_ms, use.cpu_ms - g_last_use.cpu_ms,
+                            use.waits - g_last_use.waits, use.preempted - g_last_use.preempted,
+                            use.major_faults - g_last_use.major_faults);
       }
     }
     if (t.window_start == Clock::time_point{}) t.window_start = start;
@@ -195,6 +267,7 @@ extern "C" void sub_82955F60(PPCContext& ctx, uint8_t* base) {
     }
   }
   g_timing.last_start = start;
+  g_last_use = use;
   if (SyncOn()) {
     WaitForCollisionTasks("the main physics step started");
   }

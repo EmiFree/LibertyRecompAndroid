@@ -87,6 +87,9 @@ REXCVAR_DEFINE_UINT32(vulkan_present_acquire_timeout_ms, 50, "UI/Vulkan",
                       "Maximum wait for a swapchain image before dropping a paint attempt")
     .range(1, 1000);
 
+REXCVAR_DEFINE_BOOL(vulkan_present_timing_log, true, "UI/Vulkan",
+                    "Diagnostic (Android): log every 5 s how long images stayed on the screen and "
+                    "whether frames were repeated, skipped or shown out of order");
 REXCVAR_DEFINE_BOOL(vulkan_presenter_probe_guest_output_pixels, false, "UI/Vulkan",
                     "Periodically read back guest output for pixel diagnostics");
 REXCVAR_DEFINE_UINT32(vulkan_presenter_probe_guest_output_interval, 2048, "UI/Vulkan",
@@ -1745,6 +1748,37 @@ void VulkanPresenter::PollPresentationTiming() {
         timing.actualPresentTime < timing.desiredPresentTime)) continue;
     if (match->generation == frame_pacer().generation() && match->fps == frame_pacer().fps())
       frame_pacer().ObservePhase(actual_host, after);
+#if REX_PLATFORM_ANDROID
+    // How long each image stayed on the screen, in display refreshes, and
+    // whether the title's frames came in order: one line every 5 s.
+    if (REXCVAR_GET(vulkan_present_timing_log)) {
+      static uint64_t last_actual = 0, last_frame = 0, window_start = 0;
+      static std::array<uint32_t, 6> held{};
+      static uint32_t images = 0, backwards = 0, repeated = 0, skipped = 0;
+      const uint64_t actual = timing.actualPresentTime;
+      if (last_actual && actual > last_actual && display_refresh_ns_) {
+        const uint64_t refreshes = (actual - last_actual + display_refresh_ns_ / 2) / display_refresh_ns_;
+        ++held[size_t(std::min<uint64_t>(refreshes, held.size() - 1))];
+        ++images;
+        const uint64_t frame = match->frame;
+        if (frame < last_frame) ++backwards;
+        else if (frame == last_frame) ++repeated;
+        else if (frame > last_frame + 1) ++skipped;
+      }
+      last_actual = actual;
+      last_frame = match->frame;
+      if (!window_start) window_start = actual;
+      if (actual > window_start && actual - window_start >= 5 * FramePacer::kSecond) {
+        REXLOG_WARN("present-timing: {} images, shown for 0/1/2/3/4/5+ refreshes of {:.1f} ms: "
+                    "{}/{}/{}/{}/{}/{}; frames repeated={} skipped={} backwards={}",
+                    images, double(display_refresh_ns_) / 1e6, held[0], held[1], held[2], held[3],
+                    held[4], held[5], repeated, skipped, backwards);
+        window_start = actual;
+        held = {};
+        images = backwards = repeated = skipped = 0;
+      }
+    }
+#endif
     // Driver-reported actual time is not GPU duration; retain both raw domains.
     // MoltenVK may estimate unavailable/dropped timestamps, so never use its
     // earliestPresentTime/presentMargin as a GPU execution-time measurement.

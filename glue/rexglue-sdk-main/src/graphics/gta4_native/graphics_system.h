@@ -2743,11 +2743,14 @@ class Gta4NativeGraphicsSystem final : public system::IGraphicsSystem {
   struct BreadcrumbFrame {
     uint32_t frame = 0;
     uint32_t final_value = 0;
-    std::vector<std::string> labels;  // label i: the work after breadcrumb i
+    bool submitted = false;
+    std::vector<std::string> labels;  // label i: the work that ended at breadcrumb i
   };
   std::array<BreadcrumbFrame, 2> breadcrumb_frames_;
   void WriteBreadcrumb(VkCommandBuffer command_buffer, std::string label);
   void CheckBreadcrumbs();
+  void ReportGpuLoss(uint32_t submitted_frame);
+  bool gpu_loss_reported_ = false;
   VkPipelineLayout cached_pipeline_layout_ = VK_NULL_HANDLE;
   std::unordered_map<NativePipelineKey, NativePipeline, NativePipelineKeyHash> native_pipelines_;
   NativePipelineLookupLifetime native_pipeline_lookup_lifetime_;

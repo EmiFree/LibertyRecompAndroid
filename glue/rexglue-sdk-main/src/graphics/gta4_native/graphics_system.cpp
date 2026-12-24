@@ -36,6 +36,10 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <thread>
+#include <iterator>
+#include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -235,6 +239,13 @@ REXCVAR_DEFINE_BOOL(gta4_native_recorder_prefetch, true, "GTA IV/Graphics/Native
 REXCVAR_DEFINE_BOOL(gta4_native_gpu_breadcrumbs, false, "GTA IV/Diagnostics",
                     "Mark each rendering scope's completion on the GPU and log the scope a "
                     "hung (driver-skipped) frame stopped in");
+REXCVAR_DEFINE_BOOL(gta4_native_gpu_breadcrumb_scopes, REX_PLATFORM_ANDROID != 0, "GTA IV/Diagnostics",
+                    "Mark only the end of each rendering scope (a few dozen markers a frame), so "
+                    "a lost GPU can be traced to a scope and its shaders; "
+                    "gta4_native_gpu_breadcrumbs adds every indexed draw and a vertex range check");
+REXCVAR_DEFINE_BOOL(gta4_native_exit_on_gpu_loss, REX_PLATFORM_ANDROID != 0, "GTA IV/Stability",
+                    "When the GPU is lost and rendering cannot go on, log what it was drawing and "
+                    "end the game with a crash report instead of playing on behind a still image");
 REXCVAR_DEFINE_BOOL(gta4_native_sampled_stage_biases, true, "GTA IV/Graphics/Native Renderer",
                     "Compute texture LOD biases only for the stages the draw's shaders sample");
 REXCVAR_DEFINE_BOOL(gta4_native_ubo_shared_constants, true, "GTA IV/Graphics/Native Renderer",
@@ -7303,6 +7314,20 @@ void Gta4NativeGraphicsSystem::FinishPresent(NativeCommand& command,
   modern_shader_frame_.EndGuestFrame();
   if (!published) {
     REXLOG_ERROR("gta4-native: failed to publish frame {}", present.submitted_frame);
+    if (native_renderer_recovery_failed_ && !gpu_loss_reported_) {
+      gpu_loss_reported_ = true;
+      ReportGpuLoss(present.submitted_frame);
+#if REX_PLATFORM_ANDROID
+      if (REXCVAR_GET(gta4_native_exit_on_gpu_loss)) {
+        __android_log_print(ANDROID_LOG_ERROR, "LibertyRecomp",
+                            "gpu-loss: the GPU driver stopped; ending the game with a crash "
+                            "report (gta4_native_exit_on_gpu_loss)");
+        // Let the debug log's logcat process write the lines above.
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        std::abort();
+      }
+#endif
+    }
   }
   SignalGuestFrameComplete(present.device, present.submitted_frame);
   ClearNativeFrameCommands();
@@ -16452,6 +16477,54 @@ void Gta4NativeGraphicsSystem::CheckBreadcrumbs() {
   }
   frame.labels.clear();
   frame.final_value = 0;
+  frame.submitted = false;
+}
+
+void Gta4NativeGraphicsSystem::ReportGpuLoss(uint32_t submitted_frame) {
+  // Straight to the platform log: the process is about to end.
+  const auto log = [](const std::string& line) {
+#if REX_PLATFORM_ANDROID
+    __android_log_print(ANDROID_LOG_ERROR, "LibertyRecomp", "%s", line.c_str());
+#else
+    REXLOG_ERROR("{}", line);
+#endif
+  };
+  log(fmt::format("gpu-loss: rendering stopped for good at frame {}; robust-buffers={}",
+                  submitted_frame,
+                  std::getenv("REX_VK_ROBUST") ? std::getenv("REX_VK_ROBUST") : "0"));
+  if (!breadcrumb_buffer_.mapping) {
+    log("gpu-loss: no breadcrumbs (VK_AMD_buffer_marker missing or breadcrumbs off)");
+    return;
+  }
+  for (size_t slot = 0; slot < breadcrumb_frames_.size(); ++slot) {
+    const BreadcrumbFrame& frame = breadcrumb_frames_[slot];
+    if (frame.labels.empty()) continue;
+    uint32_t reached = 0;
+    std::memcpy(&reached, breadcrumb_buffer_.mapping + slot * 64, 4);
+    const bool same_frame = (reached >> 16) == (frame.frame & 0xFFFF);
+    const size_t last = frame.labels.size() - 1;
+    if (!frame.submitted) {
+      log(fmt::format("gpu-loss: slot {} frame {} was never submitted", slot, frame.frame));
+      continue;
+    }
+    if (reached == frame.final_value) {
+      log(fmt::format("gpu-loss: slot {} frame {} finished on the GPU", slot, frame.frame));
+      continue;
+    }
+    const size_t index = same_frame ? (reached & 0xFFFF) : 0;
+    log(fmt::format("gpu-loss: slot {} frame {} stopped after breadcrumb {} of {} (marker {:08X}, "
+                    "last {:08X})",
+                    slot, frame.frame, same_frame ? int(index) : -1, last, reached,
+                    frame.final_value));
+    // Label i describes the work that ended at marker i, so the suspect is the
+    // one after the last marker reached; the one before it is for context.
+    for (size_t i = index; i <= last && i < index + 4; ++i) {
+      const bool suspect = same_frame ? i == index + 1 : i == 0;
+      log(fmt::format("gpu-loss:   {} {}: {}",
+                      suspect ? "SUSPECT" : (same_frame && i == index) ? "done" : "later", i,
+                      frame.labels[i]));
+    }
+  }
 }
 
 void Gta4NativeGraphicsSystem::CheckTextureDetileValidations(VkBuffer reused_buffer) {
@@ -29759,7 +29832,8 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
   const auto restore_gpu_summary = MakeScopeExit([&] { native_gpu_scope_summary_ = previous_gpu_summary; });
   NativeProducerDepthResolve producer_depth_resolve{};
   NativeProducerDepthResolveScan producer_depth_resolve_scan{};
-  const bool breadcrumbs = REXCVAR_GET(gta4_native_gpu_breadcrumbs);
+  const bool breadcrumb_draws = REXCVAR_GET(gta4_native_gpu_breadcrumbs);
+  const bool breadcrumbs = breadcrumb_draws || REXCVAR_GET(gta4_native_gpu_breadcrumb_scopes);
   size_t breadcrumb_command = 0, breadcrumb_scope_begin = 0;
   const auto end_rendering = [&](int site = 0) {
     if (site > 0 && site < int(g_rendering_end_sites.size())) ++g_rendering_end_sites[site];
@@ -29768,23 +29842,39 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
       // Label: the scope that just ended is complete once this marker lands;
       // the label names the work that follows it (the next scope's commands).
       uint32_t draws = 0;
-      uint64_t vs = 0, ps = 0;
+      // The distinct shader pairs of the scope, in order of first use.
+      struct ShaderPair { uint64_t vs, ps; uint32_t draws; };
+      std::array<ShaderPair, 24> pairs{};
+      size_t pair_count = 0;
+      uint32_t unlisted = 0;
       for (size_t i = breadcrumb_scope_begin; i <= breadcrumb_command && i < current_frame_.size(); ++i) {
         const NativeCommand& c = current_frame_[i];
         if (c.type != CommandType::kDrawPrimitive && c.type != CommandType::kDrawIndexedPrimitive &&
             c.type != CommandType::kDrawPrimitiveUp) continue;
         ++draws;
-        if (c.pipeline_state && !vs) {
-          vs = c.pipeline_state->vertex_shader_resource ? c.pipeline_state->vertex_shader_resource->hash : 0;
-          ps = c.pipeline_state->pixel_shader_resource ? c.pipeline_state->pixel_shader_resource->hash : 0;
+        if (!c.pipeline_state) continue;
+        const uint64_t vs = c.pipeline_state->vertex_shader_resource ? c.pipeline_state->vertex_shader_resource->hash : 0;
+        const uint64_t ps = c.pipeline_state->pixel_shader_resource ? c.pipeline_state->pixel_shader_resource->hash : 0;
+        size_t pair = pair_count;
+        while (pair && (pairs[pair - 1].vs != vs || pairs[pair - 1].ps != ps)) --pair;
+        if (pair) {
+          ++pairs[pair - 1].draws;
+        } else if (pair_count < pairs.size()) {
+          pairs[pair_count++] = {vs, ps, 1};
+        } else {
+          ++unlisted;
         }
       }
+      std::string shaders;
+      for (size_t i = 0; i < pair_count; ++i) {
+        fmt::format_to(std::back_inserter(shaders), " {:08X}/{:08X}x{}", uint32_t(pairs[i].vs >> 32),
+                       uint32_t(pairs[i].ps >> 32), pairs[i].draws);
+      }
+      if (unlisted) fmt::format_to(std::back_inserter(shaders), " +{} draws", unlisted);
       WriteBreadcrumb(command_buffer,
-                      fmt::format("after scope cmds {}-{} ({} draws, {}x{} samples {}, first vs={:016X} "
-                                  "ps={:016X}, end site L{}); next: commands from {}",
+                      fmt::format("scope cmds {}-{} ({} draws, {}x{} samples {}, end site L{}) vs/ps:{}",
                                   breadcrumb_scope_begin, breadcrumb_command, draws, active_target.width,
-                                  active_target.height, uint32_t(active_target.samples), vs, ps, site,
-                                  breadcrumb_command + 1));
+                                  active_target.height, uint32_t(active_target.samples), site, shaders));
     }
     gpu_labels::End(vulkan_provider->vulkan_device(), command_buffer);
     if (profile_scopes) gpu_labels::EndSceneScope(vulkan_provider->vulkan_device(), command_buffer, *native_gpu_scope_summary_);
@@ -36142,7 +36232,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         }
       }
       trace_deferred_light_draw(command_recorded);
-      if (breadcrumbs && command_recorded) {
+      if (breadcrumb_draws && command_recorded) {
         DrawIndexedPrimitiveCommand draw{};
         std::memcpy(&draw, command.bytes.data(), std::min(sizeof(draw), command.bytes.size()));
         const auto* vs = command.pipeline_state ? command.pipeline_state->vertex_shader_resource : nullptr;
@@ -37695,7 +37785,9 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
         const uint64_t native_profile_record_begin =
             native_profile_frame_started ? rex::chrono::Clock::QueryHostTickCount() : 0;
         SwitchNativeGpuProfileRange(command_buffer_, performance::GpuRange::kUnattributed);
-        if (REXCVAR_GET(gta4_native_gpu_breadcrumbs) && active_frame_slot_ < breadcrumb_frames_.size()) {
+        const bool frame_breadcrumbs = REXCVAR_GET(gta4_native_gpu_breadcrumbs) ||
+                                       REXCVAR_GET(gta4_native_gpu_breadcrumb_scopes);
+        if (frame_breadcrumbs && active_frame_slot_ < breadcrumb_frames_.size()) {
           breadcrumb_frames_[active_frame_slot_].frame = submitted_frame & 0xFFFF;
           WriteBreadcrumb(command_buffer_, fmt::format("frame {} start: textures prepared, recording begins",
                                                        submitted_frame));
@@ -37715,7 +37807,7 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
               frame_recorded, bool(present_source), presenter_written, presenter_transfer_written,
               current_frame_.size(), active_frame_slot_);
         }
-        if (REXCVAR_GET(gta4_native_gpu_breadcrumbs)) {
+        if (frame_breadcrumbs) {
           WriteBreadcrumb(command_buffer_, "frame end (release, submit)");
         }
         if (native_profile_frame_started) {
@@ -37860,6 +37952,8 @@ bool Gta4NativeGraphicsSystem::ClearGuestOutput(
               profile::CpuCall(profile::CpuOp::kDriverSubmit, [&] { return dfn.vkQueueSubmit(queue.queue(), 1, &submit_info, fence_acquisition.fence()); });
           if (submit_result == VK_SUCCESS) {
             MarkFrameTimeline(submitted_frame, kTimelineQueueSubmit);
+            if (active_frame_slot_ < breadcrumb_frames_.size())
+              breadcrumb_frames_[active_frame_slot_].submitted = true;
             vulkan_context.MarkImageAccessSubmitted();
             SubmitTemporalFrame();
             if (temporal_generated_frame_.has_generated_frame)
